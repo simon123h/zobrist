@@ -1,4 +1,6 @@
 engineStrict: true
+overrides:
+  cross-spawn: "^7.1.1"
 allowBuilds:
   edgedriver: false
   esbuild: false

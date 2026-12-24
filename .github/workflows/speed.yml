@@ -1,0 +1,80 @@
+name: speed
+
+# Compares what database operations cost before and after a pull request. scripts/check-speed.py
+# says what it counts and how a pull request accepts a slowdown.
+on:
+  pull_request:
+    paths:
+      - crates/core/**
+      - crates/store/**
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - scripts/check-speed.py
+      - .github/workflows/speed.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  measure:
+    # The release PR changes version numbers alone, and main updates it with every merge.
+    if: ${{ !startsWith(github.head_ref, 'release-plz-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The merge of the pull request into its base, and with it that base as the first parent.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          # The store has few dependencies, which build faster than a cache would load.
+          cache: false
+      # The package mirror can take minutes to update the lists, and those of the image mostly do.
+      - timeout-minutes: 6
+        run: |
+          install="sudo NEEDRESTART_SUSPEND=1 apt-get install --yes --no-install-recommends valgrind strace"
+          $install || { sudo apt-get update && $install; }
+      - run: scripts/check-speed.py measure HEAD^1 costs.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: costs
+          path: costs.json
+          # A job that runs again replaces its result.
+          overwrite: true
+
+  # A job of its own, so that it can run again after the description accepts a slowdown, without
+  # measuring once more.
+  verdict:
+    needs: measure
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: costs
+      # This shell also fails when the script before the pipe does.
+      - shell: bash
+        run: |
+          # The event holds the description from before an edit.
+          DESCRIPTION=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.body // ""')
+          export DESCRIPTION
+          scripts/check-speed.py report costs.json | tee "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
