@@ -1,18 +1,43 @@
 #!/usr/bin/env bash
 # Runs the end-to-end tests: the real app on virtual displays that live in containers.
-# Usage: scripts/check-e2e.sh, after the view is installed and built. Exit 0 when every spec
-# file passes. With --image, it only builds the image of the displays.
+# Usage: scripts/check-e2e.sh [--no-build] [--shard K/N], after the view is installed and built.
+# Exit 0 when every spec file passes. With --image, it only builds the image of the displays.
 set -u -o pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 2
+
+build=1
+only_image=0
+selected_shard=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --image) only_image=1 ;;
+    --no-build) build=0 ;;
+    --shard)
+      shift
+      selected_shard="${1:-}"
+      if [[ ! "$selected_shard" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+        echo "check-e2e: invalid --shard '$selected_shard', expected K/N (1-indexed)" >&2
+        exit 2
+      fi
+      ;;
+    *)
+      echo "check-e2e: unknown option '$1'" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
 
 # The tag names the content of the Dockerfile, so the image is built again only when that changes.
 image="zobrist-display:$(sha256sum scripts/display.Dockerfile | cut -c 1-12)"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   docker build --quiet --tag "$image" - <scripts/display.Dockerfile >/dev/null || exit 1
 fi
-[ "${1:-}" = "--image" ] && exit 0
+[ "$only_image" -eq 1 ] && exit 0
 
-cargo build -p zobrist-app -p zobrist-cli --features webdriver --locked || exit 1
+if [ "$build" -eq 1 ]; then
+  cargo build -p zobrist-app -p zobrist-cli --features webdriver --locked || exit 1
+fi
 
 view=crates/app/view
 shopt -s nullglob
@@ -29,8 +54,19 @@ if grep --null-data --perl-regexp --files-with-matches \
   exit 1
 fi
 # With the full desktop suite in #265, two displays hit the gate timeout.
-runners=3
-[ "${#specs[@]}" -lt "$runners" ] && runners=${#specs[@]}
+if [ -n "$selected_shard" ]; then
+  shard_index=${selected_shard%/*}
+  runners=${selected_shard#*/}
+  if [ "$shard_index" -gt "$runners" ]; then
+    echo "check-e2e: invalid --shard '$selected_shard', shard index exceeds total" >&2
+    exit 2
+  fi
+  selected_runner=$((shard_index - 1))
+else
+  runners=3
+  [ "${#specs[@]}" -lt "$runners" ] && runners=${#specs[@]}
+  selected_runner=""
+fi
 
 # The slowest runner decides how long the suite takes. WebdriverIO's --shard splits the files by
 # name, and the long ones start with the same letters. So the longest file goes first, and each
@@ -75,7 +111,20 @@ trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-for ((runner = 0; runner < runners; runner++)); do
+if [ -n "$selected_runner" ]; then
+  active_runners=("$selected_runner")
+else
+  active_runners=()
+  for ((runner = 0; runner < runners; runner++)); do
+    active_runners+=("$runner")
+  done
+fi
+
+for runner in "${active_runners[@]}"; do
+  if [ -z "${shares[runner]:-}" ]; then
+    echo "check-e2e: desktop $((runner + 1))/$runners has no specs assigned" >&2
+    exit 1
+  fi
   # Register a unique name before docker run so cleanup can find this display even on a signal.
   container="zobrist-display-$$-$RANDOM-$runner"
   containers[runner]=$container
@@ -96,7 +145,7 @@ for ((runner = 0; runner < runners; runner++)); do
   ports[runner]=${port##*:}
 done
 
-for ((runner = 0; runner < runners; runner++)); do
+for runner in "${active_runners[@]}"; do
   shard="$((runner + 1))/$runners"
   read -r -a share <<<"${shares[runner]}"
   # An X display number is its TCP port minus 6000. The WebDriver server in the app needs a port
