@@ -103,7 +103,7 @@ jobs:
           name: e2e-bins
           path: |
             target/debug/zobrist-app
-            target/debug/zobrist-cli
+            target/debug/zobrist
           retention-days: 1
           if-no-files-found: error
 
@@ -133,7 +133,7 @@ jobs:
         with:
           name: e2e-bins
           path: target/debug
-      - run: chmod +x target/debug/zobrist-app target/debug/zobrist-cli
+      - run: chmod +x target/debug/zobrist-app target/debug/zobrist
       - run: pnpm --dir crates/app/view install --frozen-lockfile
       - run: scripts/check-e2e.sh --no-build --shard "${{ matrix.shard }}/3"
 
