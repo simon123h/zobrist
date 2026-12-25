@@ -8,7 +8,7 @@ use shakmaty::{Chess, Color, EnPassantMode, Position, fen::Fen};
 use ts_rs::TS;
 use zobrist_core::comment::MoveReadings;
 use zobrist_core::editor::{GameEditor, Place};
-use zobrist_core::game::{Game, Move};
+use zobrist_core::game::{Game, Move, move_number};
 use zobrist_online::FetchError;
 use zobrist_store::{AddedGames, GameKey, PgnBatch};
 
@@ -106,6 +106,8 @@ pub struct BroadcastGame {
     opening: String,
     eco: String,
     repertoire: Option<String>,
+    /// Whether Lichess marks a player as an engine, with the title BOT.
+    engine: bool,
 }
 
 impl From<zobrist_online::BroadcastRound> for BroadcastRound {
@@ -369,7 +371,8 @@ fn known_positions(directory: &Path, games: &[Game]) -> io::Result<HashSet<Chess
     let sources = cards
         .iter()
         .filter(|(path, _)| registered.contains(*path))
-        .filter_map(|(path, card)| Some((path, card.repertoire_side()?)));
+        .map(|(path, card)| (path, card.repertoire_sides()))
+        .filter(|(_, sides)| !sides.is_empty());
     let targets = std::cell::LazyCell::new(|| {
         games
             .iter()
@@ -380,11 +383,13 @@ fn known_positions(directory: &Path, games: &[Game]) -> io::Result<HashSet<Chess
             })
             .collect::<HashSet<_>>()
     });
-    for (rank, (path, side)) in sources.enumerate() {
+    for (rank, (path, sides)) in sources.enumerate() {
         let Ok(source) = open_source(path, rank) else {
             continue;
         };
-        let positions = targets.iter().filter(|position| position.turn() == side);
+        let positions = targets
+            .iter()
+            .filter(|position| sides.contains(&position.turn()));
         if let Ok(matches) = source.repertoire_positions(positions) {
             known.extend(matches.cloned());
         }
@@ -419,10 +424,9 @@ impl Board {
             }
             position = step.position_after();
             if index + 1 >= FIRST_REPERTOIRE_PLY && known.contains(&position) {
-                let dots = if side == Color::White { "." } else { "..." };
                 matched = Some((
                     index + 1,
-                    format!("{}{dots}{}", before.fullmoves(), step.notation()),
+                    format!("{}{}", move_number(before), step.notation()),
                 ));
             }
         }
@@ -441,6 +445,7 @@ impl Board {
             opening: tag("Opening"),
             eco: tag("ECO"),
             repertoire,
+            engine: tag("WhiteTitle") == "BOT" || tag("BlackTitle") == "BOT",
         };
         (Self { game, matched }, preview)
     }

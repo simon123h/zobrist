@@ -10,7 +10,7 @@ use zobrist_core::pgn::{self, Entry};
 use zobrist_store::{
     Database, GameKey, PendingWrite, PgnBatch, PgnGameRow, PgnHistory, PgnState, PgnStateDetails,
     add_pgn_game, add_pgn_games, delete_pgn_game, list_pgn_games, pgn_states, prepare_pgn_restore,
-    read_pgn_game, replace_pgn_game, restore_pgn_state,
+    read_listed_pgn_games, read_pgn_game, replace_pgn_game, restore_pgn_state,
 };
 
 const OLD_GAME: &[u8] = b"[White \"Old\"]\n\n1. e4 e5 1-0";
@@ -277,6 +277,28 @@ fn refuses_to_add_a_game_that_the_end_of_the_file_would_take_in() -> io::Result<
         );
         assert_eq!(fs::read(&path)?, old);
     }
+    fs::remove_file(path)
+}
+
+#[test]
+fn reads_listed_games_in_the_order_asked_for_until_the_file_changes() -> io::Result<()> {
+    let path = target("read-listed");
+    let third = b"1. c4 *";
+    fs::write(
+        &path,
+        [OLD_GAME, b"\n\n", NEW_GAME, b"\n\n", third, b"\n"].concat(),
+    )?;
+    let (_, _, version) = list_pgn_games(&path)?;
+    assert_eq!(
+        read_listed_pgn_games(&path, &version, &[number(3)?, number(1)?, number(4)?])?,
+        [Some(game(third)?), Some(game(OLD_GAME)?), None]
+    );
+    fs::write(&path, [NEW_GAME, b"\n\n", OLD_GAME, b"\n"].concat())?;
+    let error = read_listed_pgn_games(&path, &version, &[number(1)?]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "This file changed since the list was read. Reopen the file and choose the game again."
+    );
     fs::remove_file(path)
 }
 
@@ -747,7 +769,7 @@ fn refuses_deletion_with_read_only_history_then_retries_without_a_gap() -> io::R
     assert_eq!(
         error.to_string(),
         format!(
-            "Could not delete game 2. The current bytes could not be kept in {}. The history folder is read-only. Allow writing to this folder and try again.",
+            "Could not delete game 2. The current state of the file could not be kept in {}. The history folder is read-only. Allow writing to this folder and try again.",
             folder.display()
         )
     );

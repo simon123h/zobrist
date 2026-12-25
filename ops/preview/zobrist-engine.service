@@ -1,0 +1,40 @@
+[Unit]
+Description=Engine for the players of the private web preview
+RequiresMountsFor=/opt/zobrist /run/zobrist-engine
+
+[Service]
+Type=exec
+User=zobrist-engine
+Group=zobrist-engine
+ExecStart=/opt/zobrist/zobrist-engine-server --engine /opt/zobrist/stockfish --socket /run/zobrist-engine/socket --threads 2 --hash 512
+UMask=0007
+Restart=on-failure
+RestartSec=5s
+CPUQuota=200%
+CPUWeight=20
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=32
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+TemporaryFileSystem=/dev/shm:ro /media:ro /mnt:ro /opt:ro /run:ro /srv:ro /tmp:ro /var:ro
+BindPaths=/run/zobrist-engine
+BindReadOnlyPaths=/opt/zobrist/stockfish /opt/zobrist/zobrist-engine-server
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+StandardOutput=null
+StandardError=null
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

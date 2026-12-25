@@ -14,9 +14,9 @@ function finding({ notation, evidence }: ReferenceMove, first: boolean) {
     case "Novelty":
       return `${notation} is ${first ? "the first supported novelty" : "a novelty"} here. ${evidence.alternatives.toLocaleString("en")} ${evidence.alternatives === 1 ? "game continued" : "games continued"} differently.`;
     case "NoContinuation":
-      return `${notation} cannot be assessed. No continuation was recorded.`;
+      return `${notation} cannot be checked. No game continues from the position before it.`;
     case "MissingPosition":
-      return `${notation} cannot be assessed. The previous position is absent.`;
+      return `${notation} cannot be checked. No game reaches the position before it.`;
   }
 }
 

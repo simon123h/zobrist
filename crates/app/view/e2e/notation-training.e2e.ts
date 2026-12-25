@@ -1,5 +1,5 @@
 import { browser, expect } from "@wdio/globals";
-import { expectMove, play, rightClick } from "./board";
+import { chooseBoardTool, expectMove, play, rightClick } from "./board";
 import { nativeClick } from "./native-pointer";
 import { tile } from "./tiles";
 
@@ -18,14 +18,14 @@ describe("training and variation display", () => {
     await move("e4").click();
     await expectMove(browser, "e4");
     await play(browser, "c7", "c5", "c5");
-    await control("Variations").click();
+    await chooseBoardTool("View", "Fold variations");
     await expectMove(browser, "c5");
     await browser.keys("ArrowLeft");
     await expectMove(browser, "e4");
     await expect(move("c5")).not.toExist();
     await move("+1").click();
     await expect(move("c5")).toBeDisplayed();
-    await control("Training").click();
+    await chooseBoardTool("Training", "Hide the next moves");
     await expect(move("c5")).not.toExist();
     await expect(move("e5")).not.toExist();
     await control("Reveal next").click();
@@ -36,7 +36,8 @@ describe("training and variation display", () => {
     await expectMove(browser, "e5");
     await expect(control("Reveal next")).toBeDisplayed();
     await expect(move("Nf3")).not.toExist();
-    await control("Training").click();
+    await control("Exit training").click();
+    await expect(notation().$("fieldset")).not.toExist();
     await expect(move("Nf3")).toBeDisplayed();
     await rightClick(move("c5"));
     const menu = browser.$('[role="menu"][aria-label="Move tools"]');
@@ -71,7 +72,7 @@ describe("training and variation display", () => {
     const line = notation().$("ol ol");
     await expect(line.$("span=Consider c5!?")).toBeDisplayed();
     await expect(line.$("span=Sicilian.")).toBeDisplayed();
-    await control("Variations").click();
+    await chooseBoardTool("View", "Fold variations");
     await browser.keys(["Control", "z"]);
     await expect(line.$("span=Sicilian.")).not.toExist();
     await expect(line.$("span=Consider c5!?")).toBeDisplayed();

@@ -26,12 +26,15 @@
 
 .area:is(
   [data-files],
-  [data-database],
+  [data-document],
   [data-section="My games"],
   [data-section="Opening repertoire"],
   [data-section="Tactics"],
   [data-section="Events"],
   [data-section="Engines"],
+  [data-section="Feedback"],
+  [data-section="User"],
+  [data-section="Administration"],
   [data-section="Settings"]
 ) {
   padding: 0;
@@ -39,8 +42,8 @@
 .area:is(
     [data-files],
     [data-section="My games"],
-    [data-section="Events"],
-    [data-section="Engines"]
+    [data-section="Tactics"],
+    [data-section="Events"]
   )
   > .heading {
   position: absolute;
@@ -49,10 +52,13 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-/* A page without commands has its title as the row. */
+/* A page without a toolbar has its title as the row. */
 .area:is(
+    [data-section="Engines"],
     [data-section="Opening repertoire"],
-    [data-section="Tactics"],
+    [data-section="Feedback"],
+    [data-section="User"],
+    [data-section="Administration"],
     [data-section="Settings"]
   )
   > .heading {
@@ -67,6 +73,12 @@
 .overview {
   padding: var(--page-content-gap) var(--page-content-inset);
   max-width: calc(2 * var(--user-content-width) + 60px);
+}
+.start {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+  gap: 22px;
+  margin-bottom: 22px;
 }
 .groups {
   columns: 2;
@@ -110,6 +122,11 @@
     columns: 1;
   }
 }
+@container page (width < 720px) {
+  .start {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @container page (width < 435px) {
   .area > * {
     --page-row-inset: 4px;
@@ -119,10 +136,6 @@
 .versionLine {
   margin: var(--version-line-gap) 0 0;
   color: var(--version-line-color);
-}
-.area[data-section="Tactics"] > .versionLine {
-  margin: 0;
-  padding: var(--page-content-gap) var(--page-content-inset);
 }
 
 .settings {
@@ -194,10 +207,10 @@
 }
 
 /* The sign-in buttons of User keep the size of Google's artwork. In a narrow window with the
-   sidebar they need most of the area's padding, of which 4px stays for a focus ring. */
+   sidebar they need most of the page's inset, of which 4px stays for a focus ring. */
 @container page (width < 214px) {
   .area[data-section="User"] > * {
-    margin-inline: -28px -36px;
+    --page-content-inset: 4px;
   }
 }
 
@@ -448,18 +461,10 @@
 .themeEditor {
   width: min(var(--dialog-width), 94vw);
   padding: var(--position-panel-padding);
-  border: 1px solid var(--game-data-line-color);
-  border-radius: var(--field-corner-radius);
-  box-shadow: var(--popover-shadow);
-  background: var(--background-color);
-  color: var(--text-color);
 }
 /* WebKit otherwise paints a neighbouring pane's scrollbar over this modal. */
 body:has(.themeEditor:modal) .area {
   scrollbar-width: none;
-}
-.themeEditor::backdrop {
-  background: color-mix(in srgb, var(--tile-ground-color) 60%, transparent);
 }
 .themeEditor > p {
   margin: var(--user-caption-gap) 0 var(--collection-inset);
@@ -555,15 +560,6 @@ body:has(.themeEditor:modal) .area {
 .themeActions button:first-child {
   margin-right: auto;
 }
-.themeActions button:last-child {
-  border-color: var(--analysis-accent);
-  background: var(--analysis-accent);
-  color: var(--current-move-color);
-  font-weight: var(--top-bar-name-weight);
-}
-.themeActions button:last-child:enabled:hover {
-  background: color-mix(in srgb, var(--analysis-accent) 80%, var(--text-color));
-}
 .theme button:disabled {
   opacity: 0.6;
   cursor: default;
@@ -572,6 +568,28 @@ body:has(.themeEditor:modal) .area {
   margin: 4px 0 8px;
   line-height: 1.45;
   color: var(--analysis-muted);
+}
+.privacy {
+  display: grid;
+  justify-items: start;
+  gap: var(--button-row-gap);
+}
+.library.privacy > * {
+  margin-block: 0;
+}
+.sidebarChoice {
+  display: flex;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  width: fit-content;
+}
+.sidebarChoice input {
+  margin: 0;
+  accent-color: var(--analysis-accent);
+}
+.sidebarChoice input:focus-visible {
+  outline: 2px solid var(--analysis-accent);
+  outline-offset: 2px;
 }
 .library fieldset {
   margin: 0;
@@ -582,7 +600,7 @@ body:has(.themeEditor:modal) .area {
 .library > fieldset {
   margin-top: var(--list-gap-above);
 }
-.library > fieldset:first-of-type {
+.library > fieldset:not(:last-of-type) {
   padding-bottom: var(--list-gap-above);
   border-bottom: 1px solid var(--list-line-color);
 }

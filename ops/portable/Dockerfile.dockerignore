@@ -1,35 +1,19 @@
 **
 !Cargo.toml
 !Cargo.lock
-!crates/core/Cargo.toml
-!crates/core/src/**/*.rs
-!crates/store/Cargo.toml
-!crates/store/src/**/*.rs
-!crates/server/Cargo.toml
-!crates/server/src/**/*.rs
+!rust-toolchain.toml
 
-# Cargo also discovers the other workspace members and their targets.
-!crates/cli/Cargo.toml
-!crates/cli/src/main.rs
-!crates/engine/Cargo.toml
-!crates/engine/src/lib.rs
-!crates/online/Cargo.toml
-!crates/online/src/lib.rs
-!crates/app/Cargo.toml
-!crates/app/build.rs
-!crates/app/src/lib.rs
+# Cargo reads the manifest and the targets of every crate, also of those that the image does not
+# need. Whole folders bring a new crate or a new kind of file along by themselves.
+!crates/*/Cargo.toml
+!crates/*/build.rs
+!crates/*/src
 
-!crates/app/view/package.json
-!crates/app/view/pnpm-lock.yaml
-!crates/app/view/pnpm-workspace.yaml
-!crates/app/view/tsconfig.json
-!crates/app/view/vite.config.ts
-!crates/app/view/vite.web.config.ts
+!crates/app/view/*.json
+!crates/app/view/*.ts
+!crates/app/view/*.yaml
 !crates/app/view/web.html
-!crates/app/view/src/**/*.css
-!crates/app/view/src/**/*.ts
-!crates/app/view/src/**/*.tsx
-!crates/app/view/src/web/google-Dark.png
-!crates/app/view/src/web/google-Light.png
-!crates/app/view/public/pieces/*/*.svg
-!crates/app/view/public/pieces/*/LICENSE.txt
+!crates/app/view/public
+!crates/app/view/src
+# The image builds these itself.
+crates/app/view/src/web/rust

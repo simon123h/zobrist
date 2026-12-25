@@ -1,0 +1,96 @@
+/* A size of whole pixels per square keeps the squares and the pieces sharp. */
+.field {
+  position: relative;
+  width: round(down, 100%, 8px);
+  aspect-ratio: 1;
+  background-color: var(--light-square);
+  background-image: conic-gradient(
+    var(--dark-square) 25%,
+    var(--light-square) 0 50%,
+    var(--dark-square) 0 75%,
+    var(--light-square) 0
+  );
+  background-size: 25% 25%;
+  user-select: none;
+}
+
+.onSquare {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 12.5%;
+  height: 12.5%;
+}
+
+.lastMoveMark {
+  background: var(--last, var(--board-last));
+}
+
+.drawings {
+  position: absolute;
+  inset: 0;
+  opacity: 0.75;
+  pointer-events: none;
+
+  /* A thin light edge tells arrows apart that lie on the same line. */
+  polygon {
+    stroke: var(--board-drawing-edge);
+    stroke-width: 0.025;
+    stroke-linejoin: round;
+  }
+}
+
+.ranks,
+.files {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  font: var(--coordinate-weight) var(--coordinate-size) / 1 var(--text-font);
+  pointer-events: none;
+}
+
+.ranks {
+  grid-auto-rows: 1fr;
+  justify-items: end;
+}
+
+.files {
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: end;
+}
+
+/* Along the right and the lower edge the first square is dark, whichever side is at the bottom. */
+.ranks span,
+.files span {
+  padding: var(--coordinate-padding);
+  color: var(--label, var(--board-label));
+
+  &:nth-child(odd) {
+    color: var(--light-square);
+  }
+}
+
+[data-show-coordinates="false"] :is(.ranks, .files) {
+  display: none;
+}
+
+/* Beside the squares, on the frame. */
+.ranks.outside,
+.files.outside {
+  place-items: center;
+  font-size: var(--board-frame-label-size);
+
+  span {
+    padding: 0;
+    color: color-mix(in oklab, var(--light-square) 80%, var(--frame-color));
+  }
+}
+
+.ranks.outside {
+  inset: 0 100% 0 calc(-1 * var(--frame));
+}
+
+.files.outside {
+  inset: 100% 0 calc(-1 * var(--frame)) 0;
+}

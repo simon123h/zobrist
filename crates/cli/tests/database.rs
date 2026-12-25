@@ -62,7 +62,7 @@ fn upgrade_replaces_an_earlier_format_once_and_keeps_every_game() {
     assert_eq!(
         String::from_utf8(earlier.stderr).unwrap(),
         format!(
-            "zobrist: cannot read {}: database version 1, which `zobrist database upgrade` converts to 2\n",
+            "zobrist: cannot read {}: database version 1, which `zobrist database upgrade` converts to 3\n",
             database.display()
         )
     );
@@ -123,6 +123,41 @@ fn info_prints_the_verified_game_count() {
     assert_eq!(
         refused.stderr,
         b"zobrist: cannot read tests/fixtures/clean.pgn: not a zobrist database\n"
+    );
+}
+
+#[test]
+fn info_reports_a_damaged_index_after_the_games() {
+    let directory = Directory::new("damaged-index").unwrap();
+    let pgn = directory.0.join("games.pgn");
+    fs::write(&pgn, "[White \"Ada\"]\n\n1. e4 e5 *\n\n".repeat(128)).unwrap();
+    let database = directory.0.join("games.zobrist");
+    assert!(create(&pgn, &database).unwrap().status.success());
+    let info = || {
+        let mut command = command();
+        command.args(["database", "info"]).arg(&database);
+        command.output().unwrap()
+    };
+    let sound = info();
+    assert_eq!(sound.status.code(), Some(0));
+    assert_eq!(sound.stdout, b"games: 128\n");
+    assert_eq!(sound.stderr, b"");
+
+    // The index lies right before the newest state.
+    let mut bytes = fs::read(&database).unwrap();
+    let state = usize::from_le_bytes(array::from_fn(|index| bytes[12 + index]));
+    bytes[state - 1] ^= 1;
+    fs::write(&database, bytes).unwrap();
+    let damaged = info();
+    assert_eq!(damaged.status.code(), Some(2));
+    assert_eq!(damaged.stdout, b"games: 128\n");
+    assert_eq!(
+        String::from_utf8(damaged.stderr).unwrap(),
+        format!(
+            "zobrist: cannot read {}: the position index is damaged. The games are intact, but \
+             lists and searches are slow\n",
+            database.display()
+        )
     );
 }
 

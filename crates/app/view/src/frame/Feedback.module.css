@@ -1,0 +1,111 @@
+.feedback {
+  display: grid;
+  gap: var(--list-gap-above);
+  max-width: calc(var(--user-content-width) + 2 * var(--page-content-inset));
+  padding: var(--page-content-gap) var(--page-content-inset);
+  overflow-wrap: anywhere;
+}
+
+.feedback h2 {
+  margin: 0;
+  font-size: var(--collection-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.note {
+  margin: 0;
+  color: var(--analysis-muted);
+}
+
+.field {
+  display: grid;
+  gap: var(--files-toolbar-gap);
+}
+
+.field label {
+  font-weight: var(--top-bar-name-weight);
+}
+
+.field textarea {
+  display: block;
+  width: 100%;
+  min-height: 11em;
+  padding: var(--user-row-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background-color: var(--top-bar-background-color);
+  color: inherit;
+  font: inherit;
+  resize: vertical;
+}
+
+.field textarea:read-only {
+  background-color: var(--background-color);
+}
+
+.field textarea::placeholder {
+  color: var(--analysis-muted);
+}
+
+.details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--files-toolbar-gap);
+}
+
+.details input {
+  width: var(--icon-button-icon-size);
+  height: var(--icon-button-icon-size);
+  margin: 0;
+  accent-color: var(--analysis-accent);
+}
+
+.details .note {
+  grid-column: 2;
+}
+
+.feedback h2 + .note {
+  margin-top: calc(var(--user-row-gap) * -1);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--files-toolbar-gap) var(--button-row-gap);
+}
+
+.actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.recordedSteps summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.recordedSteps ol {
+  margin: var(--files-toolbar-gap) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.copied,
+.refusal {
+  margin: 0;
+}
+
+.copied {
+  color: var(--analysis-accent);
+}
+
+.refusal {
+  color: var(--refusal-color);
+}
+
+.feedback :is(textarea, input, button, summary):focus-visible {
+  outline: 2px solid var(--analysis-accent);
+  outline-offset: 2px;
+}

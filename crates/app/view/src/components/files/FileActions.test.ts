@@ -10,6 +10,7 @@ import { Collection } from "./FilesPage";
 const state = vi.hoisted((): { menu: unknown } => ({ menu: undefined }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
+  use: () => () => true,
   useState: () => [
     state.menu,
     (next: unknown) => {

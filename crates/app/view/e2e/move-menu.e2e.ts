@@ -71,7 +71,7 @@ describe("the menu on a move in the notation", () => {
       ["Comment before", true],
       ["Comment after", true],
       "separator",
-      ["Close tile", true],
+      ["Move times…", true],
     ]);
     await expect(entry("Comment before").$("span")).toHaveText("Shift+C");
     await expect(entry("Comment after").$("span")).toHaveText("C");
@@ -83,10 +83,10 @@ describe("the menu on a move in the notation", () => {
     await expect(editor).toBeFocused();
     await editor.setValue("Hold the centre.");
     await browser.$("aria/Maximize Notation").click();
-    await expect(browser.$("main cg-board")).not.toBeDisplayed();
+    await expect(browser.$("main[data-game] cg-board")).not.toBeDisplayed();
     await expect(editor).toHaveValue("Hold the centre.");
     await browser.$("aria/Restore Notation").click();
-    await expect(browser.$("main cg-board")).toBeDisplayed();
+    await expect(browser.$("main[data-game] cg-board")).toBeDisplayed();
     await browser.$("aria/Save comment").click();
     await expect(editor).not.toExist();
     await expectMove(browser, "Nf3");
@@ -147,6 +147,23 @@ describe("the menu on a move in the notation", () => {
     await expect(menu()).not.toExist();
   });
 
+  it("shows the signs and starts every name of the menu in one column", async () => {
+    await rightClick("e4!");
+    await expect(menu()).toBeDisplayed();
+    expect(await entry("Move symbol").getText()).toMatch(/^!, \?, …\s*!$/);
+    expect(await entry("Position symbol").getText()).toMatch(/^\+-, =, …\s*=$/);
+    const starts: unknown = await browser.execute(`
+      return [...document.querySelectorAll('[role="menu"] button')].map((button) => {
+        const name = document.createRange();
+        name.selectNodeContents([...button.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
+        return name.getBoundingClientRect().left - button.getBoundingClientRect().left;
+      });
+    `);
+    expect(new Set(starts as number[]).size).toBe(1);
+    await browser.keys("Escape");
+    await expect(menu()).not.toExist();
+  });
+
   it("shows a check beside Good move and removes it on a second click", async () => {
     await rightClick("e4!");
     await entry("Move symbol").click();
@@ -187,6 +204,40 @@ describe("the menu on a move in the notation", () => {
     await entry("± White is better").click();
     await expectMove(browser, "e5 ±");
     await expect(menu()).not.toExist();
+  });
+
+  it("opens the symbols at the current move with their keys and writes comments with Ctrl+A", async () => {
+    await expectMove(browser, "e5 ±");
+    await browser.keys("=");
+    await expect(entry("= Equal position")).toBeFocused();
+    await expect(entry("± White is better")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+    await browser.keys("Escape");
+    await expect(menu()).not.toExist();
+    await browser.keys("!");
+    await expect(entry("! Good move")).toBeFocused();
+    await browser.keys(["ArrowDown", "ArrowDown"]);
+    nativeKey("enter");
+    await expectMove(browser, "e5!! ±");
+    await browser.keys("?");
+    await expect(entry("? Mistake")).toBeFocused();
+    await entry("!! Brilliant move").click();
+    await expectMove(browser, "e5 ±");
+    for (const [keys, side] of [
+      [["Control", "a"], "after"],
+      [["Control", "Shift", "a"], "before"],
+    ] as const) {
+      await browser.keys([...keys]);
+      const editor = browser.$(
+        `textarea[aria-label="Comment ${side} 1... e5"]`,
+      );
+      await expect(editor).toBeFocused();
+      await browser.keys("Escape");
+      await expect(editor).not.toExist();
+    }
+    expect(await browser.execute("return String(getSelection())")).toBe("");
   });
 
   it("promotes c5 without leaving the selected e5 position", async () => {

@@ -1,0 +1,14 @@
+.progress {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  flex-wrap: wrap;
+  min-height: 30px;
+}
+.progress progress {
+  min-width: 64px;
+  flex: 1;
+  height: 8px;
+  accent-color: var(--accent);
+}

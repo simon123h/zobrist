@@ -3,10 +3,14 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import styles from "./Menu.module.css";
 
-const { menu: menuList, atPoint, leading } = styles;
+const { menu: menuList, atPoint, leading, signColumn, described } = styles;
 
 export type MenuAction = {
   name: string;
+  /** A chess sign before the name. The signs of a menu stand in a column. */
+  sign?: string;
+  /** A line under the name that says what the entry does. */
+  note?: string;
   icon?: LucideIcon;
   trailingIcon?: LucideIcon;
   shortcut?: string;
@@ -18,7 +22,13 @@ export type MenuAction = {
 };
 
 type MenuLeaf = MenuAction | { separator: string };
-type Submenu = { name: string; entries: readonly MenuLeaf[] };
+export type Submenu = {
+  name: string;
+  /** Shown in place of the name, which stays the label for a screen reader. */
+  text?: string;
+  shortcut?: string;
+  entries: readonly MenuLeaf[];
+};
 export type MenuEntries = readonly (MenuLeaf | Submenu)[];
 /** Entries of the menu itself under a heading. The heading is no command. */
 export type MenuGroup = { group: string; entries: readonly MenuLeaf[] };
@@ -33,6 +43,10 @@ type Placement =
       onSubmenu?: (name: string | null) => void;
     };
 
+function entryLabel({ sign, name }: MenuAction) {
+  return sign ? `${sign} ${name}` : name;
+}
+
 function placeInWindow(element: HTMLElement, x: number, y: number) {
   const { width, height } = element.getBoundingClientRect();
   element.style.left = `${Math.max(0, Math.min(x, innerWidth - width))}px`;
@@ -43,11 +57,14 @@ export function Menu({
   name,
   entries,
   placement,
+  start,
   onClose,
 }: {
   name: string;
   entries: readonly (MenuEntries[number] | MenuGroup)[];
   placement: Placement;
+  /** The label of the entry that has the focus when the menu opens. */
+  start?: string | undefined;
   onClose: (reason: "dismiss" | "outside") => void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
@@ -62,8 +79,12 @@ export function Menu({
   );
   const ready = entries.length > 0;
   useLayoutEffect(() => {
-    if (ready) menu.current?.focus();
-  }, [point, ready]);
+    if (!ready) return;
+    const first = Array.from(
+      menu.current?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+    ).find((button) => button.ariaLabel === start);
+    (first ?? menu.current)?.focus();
+  }, [point, ready, start]);
   useLayoutEffect(() => {
     const first = menu.current;
     if (!point || !first) return;
@@ -93,6 +114,19 @@ export function Menu({
       first.removeEventListener("scroll", position);
     };
   }, [point, submenu?.name]);
+
+  // A button near the edge of its page leaves its menu too little room on one side.
+  useLayoutEffect(() => {
+    const element = menu.current;
+    if (point || !element) return;
+    element.style.translate = "";
+    const { left, right } = element.getBoundingClientRect();
+    const page = element.closest("main")?.getBoundingClientRect();
+    const first = page?.left ?? 0;
+    const last = page?.right ?? innerWidth;
+    const shift = Math.max(first - left, Math.min(0, last - right));
+    if (shift) element.style.translate = `${shift}px`;
+  });
 
   useLayoutEffect(() => {
     if (submenu)
@@ -241,7 +275,8 @@ export function Menu({
                   else open();
                 }}
               >
-                {entry.name}
+                {entry.text ?? entry.name}
+                {entry.shortcut && <span> {entry.shortcut}</span>}
                 <ChevronRight aria-hidden="true" />
               </button>
             );
@@ -255,7 +290,8 @@ export function Menu({
               key={entry.name}
               type="button"
               {...semantics}
-              aria-label={entry.name}
+              aria-label={entryLabel(entry)}
+              aria-description={entry.note}
               tabIndex={-1}
               disabled={entry.disabled}
               onPointerMove={() => {
@@ -271,7 +307,15 @@ export function Menu({
               {entry.icon && (
                 <entry.icon className={leading} aria-hidden="true" />
               )}
-              {entry.name}
+              {entry.sign && <b className={signColumn}>{entry.sign} </b>}
+              {entry.note ? (
+                <span className={described}>
+                  {entry.name}
+                  <small>{entry.note}</small>
+                </span>
+              ) : (
+                entry.name
+              )}
               {entry.trailingIcon && <entry.trailingIcon aria-hidden="true" />}
               {entry.shortcut && <span> {entry.shortcut}</span>}
             </button>

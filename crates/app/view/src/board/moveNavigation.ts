@@ -61,14 +61,19 @@ export function placeToAskFor(
   }
 }
 
-/** Where a step of the move navigation leads, or nothing at the end of the line that it walks. */
+/**
+ * Where a step of the move navigation leads, or nothing at the end of the line that it walks. A
+ * step can start from a place that the picture does not show yet.
+ */
 export function placeAfterStep(
   key: string,
-  picture: Pick<GamePicture, "place" | "notation" | "hasNextMove">,
+  { notation, ...picture }: Pick<GamePicture, "place" | "notation">,
+  place = picture.place,
 ) {
+  const from = { place, notation };
   const offered =
     key === "Home" || key === "ArrowLeft"
-      ? picture.place.length > 0
-      : picture.hasNextMove;
-  return offered ? placeToAskFor(key, picture) : undefined;
+      ? place.length > 0
+      : continuations(from).length > 0;
+  return offered ? placeToAskFor(key, from) : undefined;
 }

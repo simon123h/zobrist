@@ -11,12 +11,12 @@ use shakmaty::{Chess, Color, KnownOutcome, Outcome, san::SanPlus};
 use zobrist_core::game::{Game, Move};
 
 use crate::codec::{self, Decoder, Location};
-use crate::index_file::{self, Card, Covered, Games, IndexPiece, List, PositionIndex};
+use crate::index_file::{self, Card, Covered, Games, IndexPiece, List, PositionIndex, Wanted};
+use crate::list_tables::{BLACK, DATE, EVENT, PageSearch, Selection, WHITE};
 use crate::shared_games::SharedGames;
-use crate::{Database, OpenError, PgnGameRow, SearchText};
+use crate::{Database, OpenError, PgnGameRow, PlayerSearch, SearchText};
 
 pub(super) const PAGE_SIZE: usize = 100;
-
 /// The four-digit year of a PGN date, even if its month or day is unknown.
 #[must_use]
 pub fn pgn_year(date: &str) -> Option<u16> {
@@ -31,6 +31,98 @@ pub fn pgn_year(date: &str) -> Option<u16> {
 pub fn pgn_rating(elo: &str) -> Option<u16> {
     elo.trim().parse().ok().filter(|&elo| elo > 0)
 }
+
+/// The place of an ECO tag between A00, which is 0, and E99. A variation as in B90/05 has no
+/// effect.
+#[must_use]
+pub fn pgn_eco(code: &str) -> Option<u16> {
+    let &[letter, tens, ones] = code.trim().get(..3)?.as_bytes() else {
+        return None;
+    };
+    let letter = letter.to_ascii_uppercase();
+    (matches!(letter, b'A'..=b'E') && tens.is_ascii_digit() && ones.is_ascii_digit()).then(|| {
+        u16::from(letter - b'A') * 100 + u16::from(tens - b'0') * 10 + u16::from(ones - b'0')
+    })
+}
+
+/// Whose rating must lie in a range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RatedPlayers {
+    /// Both players.
+    Both,
+    /// At least one player.
+    One,
+    /// The average of both.
+    Average,
+}
+
+/// The ratings and openings that a game must have. A missing or unreadable tag never matches.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct HeaderRanges {
+    /// Whose rating must lie in which range.
+    pub ratings: Option<(RatedPlayers, RangeInclusive<u16>)>,
+    /// The first and last ECO code as [`pgn_eco`] reads them.
+    pub codes: Option<RangeInclusive<u16>>,
+}
+
+impl HeaderRanges {
+    /// Whether a game with these texts of its `ECO`, `WhiteElo` and `BlackElo` tags matches.
+    #[must_use]
+    pub fn admit(
+        &self,
+        eco: Option<&str>,
+        white_elo: Option<&str>,
+        black_elo: Option<&str>,
+    ) -> bool {
+        self.admit_code(eco.and_then(pgn_eco))
+            && self.admit_ratings(
+                white_elo.and_then(pgn_rating),
+                black_elo.and_then(pgn_rating),
+            )
+    }
+
+    pub(super) fn admit_code(&self, code: Option<u16>) -> bool {
+        let mut codes = self.codes.iter();
+        codes.all(|codes| code.is_some_and(|code| codes.contains(&code)))
+    }
+
+    pub(super) fn admit_ratings(&self, white: Option<u16>, black: Option<u16>) -> bool {
+        self.ratings.as_ref().is_none_or(|(players, range)| {
+            let fits = |elo: Option<u16>| elo.is_some_and(|elo| range.contains(&elo));
+            match players {
+                RatedPlayers::Both => fits(white) && fits(black),
+                RatedPlayers::One => fits(white) || fits(black),
+                RatedPlayers::Average => {
+                    fits(white.zip(black).map(|(white, black)| white.midpoint(black)))
+                }
+            }
+        })
+    }
+
+    fn admit_row(&self, row: &PgnGameRow) -> bool {
+        self.admit(
+            row.eco.as_deref(),
+            row.white_elo.as_deref(),
+            row.black_elo.as_deref(),
+        )
+    }
+}
+
+/// The result markers by their stored codes.
+const RESULTS: [&str; 4] = ["*", "1-0", "0-1", "1/2-1/2"];
+
+/// What the tables of an index can tell about a game. All parts must match.
+#[derive(Default)]
+pub(super) struct Filter {
+    pub wanted: Option<Wanted>,
+    /// Each finds White or Black.
+    pub players: Vec<PlayerSearch>,
+    /// Each is in the event.
+    pub events: Vec<SearchText>,
+    pub ranges: HeaderRanges,
+}
+
+type Predicate<'a> = &'a (dyn Fn(&PgnGameRow) -> bool + Sync);
 
 /// The column that orders a game list.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -69,14 +161,16 @@ impl FromStr for GameColumn {
 /// All supplied filters must match the same game.
 #[derive(Debug, Default, Eq, PartialEq)]
 pub struct GameQuery {
-    /// Part of either player's name, matched as a [`SearchText`].
-    pub player: Option<String>,
-    /// Part of the event, matched as a [`SearchText`].
-    pub event: Option<String>,
-    /// The exact four-digit year of the PGN date.
-    pub year: Option<String>,
-    /// The exact result marker.
-    pub result: Option<String>,
+    /// Each finds one of the two players as a [`PlayerSearch`].
+    pub players: Vec<String>,
+    /// Parts of the event, matched as a [`SearchText`].
+    pub events: Vec<String>,
+    /// The four-digit years of the PGN date. An unknown year is in no range.
+    pub years: Option<RangeInclusive<u16>>,
+    /// Any of these result markers, or every result if there is none.
+    pub results: Vec<String>,
+    /// The ratings and ECO codes.
+    pub ranges: HeaderRanges,
     /// The column to order matches by.
     pub sort: GameColumn,
     /// Put larger values first. Ties always keep their original order.
@@ -86,6 +180,24 @@ pub struct GameQuery {
 impl GameQuery {
     fn keeps_stored_order(&self) -> bool {
         self.sort == GameColumn::Number && !self.descending
+    }
+
+    /// What the years and results of the games rule out.
+    fn wanted(&self) -> Option<Wanted> {
+        let admits = |marker: &str| self.results.iter().any(|result| result == marker);
+        (self.years.is_some() || !self.results.is_empty()).then(|| Wanted {
+            years: self.years.clone().unwrap_or(0..=u16::MAX),
+            unknown_years: self.years.is_none(),
+            results: RESULTS.map(|marker| self.results.is_empty() || admits(marker)),
+        })
+    }
+
+    fn takes_all(&self) -> bool {
+        self.players.is_empty()
+            && self.events.is_empty()
+            && self.years.is_none()
+            && self.results.is_empty()
+            && self.ranges == HeaderRanges::default()
     }
 
     fn compare(&self, left: &PgnGameRow, right: &PgnGameRow) -> Ordering {
@@ -128,20 +240,6 @@ impl MatchingRows {
             self.rows.push(row.clone());
             self.drop_worst(query, wanted.end);
         }
-    }
-
-    /// Adds the matches among later games.
-    fn append(&mut self, later: Self, query: &GameQuery, wanted: Range<usize>) {
-        if query.keeps_stored_order() {
-            let ranks = self.total..;
-            let rows = ranks.zip(later.rows);
-            self.rows
-                .extend(rows.filter_map(|(rank, row)| wanted.contains(&rank).then_some(row)));
-        } else {
-            self.rows.extend(later.rows);
-            self.drop_worst(query, wanted.end);
-        }
-        self.total += later.total;
     }
 
     fn drop_worst(&mut self, query: &GameQuery, end: usize) {
@@ -777,14 +875,11 @@ impl Database {
     ) -> Result<GameList, OpenError> {
         if let Some(page) = page
             && query.sort == GameColumn::Number
-            && query.player.is_none()
-            && query.event.is_none()
-            && query.year.is_none()
-            && query.result.is_none()
+            && query.takes_all()
         {
             return self.numbered_page(page, query.descending);
         }
-        self.query_filtered(query, page, |_| true)
+        self.list(query, page, None)
     }
 
     fn numbered_page(&self, page: NonZeroUsize, descending: bool) -> Result<GameList, OpenError> {
@@ -854,8 +949,13 @@ impl Database {
         let mut covered = Covered::default();
         if let Some(index) = &self.index {
             let mut indexed = T::default();
-            let take = |part| join(&mut indexed, part);
-            if index.select_rows(&select, take).is_ok() {
+            let mut take = |part| join(&mut indexed, part);
+            let mut pieces = index.pieces.iter();
+            let visited = pieces.try_for_each(|piece| {
+                let every_game = piece.select(&Filter::default())?;
+                piece.visit_rows(&every_game, &select, &mut take)
+            });
+            if visited.is_ok() {
                 all = indexed;
                 covered = index.covered;
             }
@@ -877,50 +977,110 @@ impl Database {
         page: Option<NonZeroUsize>,
         predicate: impl Fn(&PgnGameRow) -> bool + Sync,
     ) -> Result<GameList, OpenError> {
+        self.list(query, page, Some(&predicate))
+    }
+
+    fn list(
+        &self,
+        query: &GameQuery,
+        page: Option<NonZeroUsize>,
+        predicate: Option<Predicate<'_>>,
+    ) -> Result<GameList, OpenError> {
         let offset = page.map_or(0, |page| (page.get() - 1).saturating_mul(PAGE_SIZE));
         let end = page.map_or(usize::MAX, |_| offset.saturating_add(PAGE_SIZE));
-        let player = query.player.as_deref().map(SearchText::new);
-        let event = query.event.as_deref().map(SearchText::new);
+        let players = query.players.iter().map(|text| PlayerSearch::new(text));
+        let players: Vec<_> = players.collect();
+        let events = query.events.iter().map(|part| SearchText::new(part));
+        let events: Vec<_> = events.collect();
         let matches = |row: &PgnGameRow| {
-            player
-                .as_ref()
-                .is_none_or(|name| name.is_in(&row.white) || name.is_in(&row.black))
-                && event.as_ref().is_none_or(|text| text.is_in(&row.event))
-                && query.year.as_deref().is_none_or(|year| {
-                    year.len() == 4
-                        && year.bytes().all(|digit| digit.is_ascii_digit())
-                        && row.date.split('.').next() == Some(year)
+            players
+                .iter()
+                .all(|player| player.finds(&row.white) || player.finds(&row.black))
+                && events.iter().all(|part| part.is_in(&row.event))
+                && query.years.as_ref().is_none_or(|years| {
+                    pgn_year(&row.date).is_some_and(|year| years.contains(&year))
                 })
-                && query
-                    .result
-                    .as_ref()
-                    .is_none_or(|result| row.result == *result)
+                && (query.results.is_empty() || query.results.contains(&row.result))
+                && query.ranges.admit_row(row)
+                && predicate.is_none_or(|predicate| predicate(row))
         };
-        let mut found = MatchingRows::default();
-        let mut covered = Covered::default();
         if let Some(index) = &self.index {
-            let select = |rows: &mut MatchingRows, row: &PgnGameRow| {
-                if matches(row) && predicate(row) {
-                    rows.add(row, query, 0..end);
-                }
+            let filter = Filter {
+                wanted: query.wanted(),
+                players: players.clone(),
+                events: events.clone(),
+                ranges: query.ranges.clone(),
             };
-            let mut indexed = MatchingRows::default();
-            let take = |rows| indexed.append(rows, query, offset..end);
-            if index.select_rows(select, take).is_ok() {
-                found = indexed;
-                covered = index.covered;
+            if let Ok(list) =
+                self.list_selected(index, query, offset..end, &filter, predicate, matches)
+            {
+                return Ok(list);
             }
         }
-        let mut decoder = self.decoder_after(covered)?;
-        for number in covered.games + 1.. {
+        let mut found = MatchingRows::default();
+        let mut decoder = Decoder::new(self, 0, Location::default())?;
+        for number in 1.. {
             let Some(row) = decoder.next_row(number)? else {
                 break;
             };
-            if matches(&row) && predicate(&row) {
+            if matches(&row) {
                 found.add(&row, query, offset..end);
             }
         }
         Ok(found.finish(query, offset..end))
+    }
+
+    /// Answers a query from the tables of the index. It reads only the rows of the page, unless
+    /// the predicate has to see the rows of all games that pass the filter.
+    fn list_selected(
+        &self,
+        index: &PositionIndex,
+        query: &GameQuery,
+        page: Range<usize>,
+        filter: &Filter,
+        predicate: Option<Predicate<'_>>,
+        matches: impl Fn(&PgnGameRow) -> bool,
+    ) -> io::Result<GameList> {
+        let mut later = self.rows_after(index.covered)?;
+        later.retain(matches);
+        let mut pieces = Vec::with_capacity(index.pieces.len());
+        for piece in &index.pieces {
+            let mut selection = piece.select(filter)?;
+            if let Some(predicate) = predicate {
+                selection = piece.select_rows(&selection, predicate)?;
+            }
+            pieces.push((piece, selection));
+        }
+        let selected = pieces.iter().map(|(_, selection)| selection.count);
+        let total = selected.sum::<usize>() + later.len();
+        let page = page.start.min(total)..page.end.min(total);
+        let mut numbers = if page.is_empty() {
+            Vec::new()
+        } else if page.len() == total {
+            let later = later.iter().map(|row| row.number - 1);
+            selected_games(&pieces).chain(later).collect()
+        } else {
+            games_on_page(query, &pieces, &later, page, total)?
+        };
+        numbers.sort_unstable();
+        let covered = numbers.partition_point(|number| *number < index.covered.games);
+        let (covered, behind) = numbers.split_at(covered);
+        let cards = index.cards(covered)?;
+        let mut rows: Vec<_> = cards.into_iter().map(|card| card.row).collect();
+        let on_page = |row: &PgnGameRow| behind.binary_search(&(row.number - 1)).is_ok();
+        rows.extend(later.into_iter().filter(on_page));
+        rows.sort_unstable_by(|a, b| query.compare(a, b));
+        Ok(GameList { rows, total })
+    }
+
+    /// Reads the rows of the games that no index covers.
+    fn rows_after(&self, covered: Covered) -> io::Result<Vec<PgnGameRow>> {
+        let mut decoder = self.decoder_after(covered)?;
+        let mut rows = Vec::new();
+        while let Some(row) = decoder.next_row(covered.games + rows.len() as u64 + 1)? {
+            rows.push(row);
+        }
+        Ok(rows)
     }
 
     /// Reads the complete game with this original number, or `None` past the last game.
@@ -936,6 +1096,83 @@ impl Database {
         }
         Ok(decoder.next_game()?)
     }
+}
+
+/// The zero-based numbers of the selected games of all indexes, in ascending order.
+fn selected_games<'a>(
+    pieces: &'a [(&IndexPiece, Selection)],
+) -> impl DoubleEndedIterator<Item = u64> + Clone + 'a {
+    pieces.iter().flat_map(|(piece, selection)| {
+        let first = piece.before.games;
+        selection.games().map(move |game| first + game as u64)
+    })
+}
+
+/// The zero-based numbers of the games on a page, which ends at or before the last match.
+fn games_on_page(
+    query: &GameQuery,
+    pieces: &[(&IndexPiece, Selection)],
+    later: &[PgnGameRow],
+    page: Range<usize>,
+    total: usize,
+) -> io::Result<Vec<u64>> {
+    let later_games = later.iter().map(|row| row.number - 1);
+    let column = match query.sort {
+        GameColumn::Number => {
+            let games = selected_games(pieces).chain(later_games);
+            return Ok(if query.descending {
+                games.rev().skip(page.start).take(page.len()).collect()
+            } else {
+                games.skip(page.start).take(page.len()).collect()
+            });
+        }
+        GameColumn::Result => {
+            let mut results = [0, 1, 2, 3];
+            results.sort_unstable_by_key(|code| RESULTS[usize::from(*code)]);
+            if query.descending {
+                results.reverse();
+            }
+            let mut left = page;
+            let mut numbers = Vec::with_capacity(left.len());
+            for code in results {
+                let mut with_result = Vec::with_capacity(pieces.len());
+                for (piece, selection) in pieces {
+                    with_result.push((*piece, piece.select_result(selection, code)?));
+                }
+                let later = later
+                    .iter()
+                    .filter(|row| row.result == RESULTS[usize::from(code)])
+                    .map(|row| row.number - 1);
+                let counts = with_result.iter().map(|(_, selection)| selection.count);
+                let count = counts.sum::<usize>() + later.clone().count();
+                let games = selected_games(&with_result).chain(later);
+                numbers.extend(games.skip(left.start).take(left.len()));
+                left = left.start.saturating_sub(count)..left.end.saturating_sub(count);
+            }
+            return Ok(numbers);
+        }
+        GameColumn::White => WHITE,
+        GameColumn::Black => BLACK,
+        GameColumn::Date => DATE,
+        GameColumn::Event => EVENT,
+    };
+    let mut later = later
+        .iter()
+        .map(|row| {
+            let texts = [&row.white, &row.black, &row.date, &row.event];
+            (texts[column].as_bytes(), row.number - 1)
+        })
+        .collect::<Vec<_>>();
+    later.sort_unstable();
+    let search = PageSearch {
+        column,
+        descending: query.descending,
+        page,
+        total,
+        pieces,
+        later: &later,
+    };
+    search.games()
 }
 
 fn count_move<'a>(
@@ -999,7 +1236,40 @@ mod tests {
 
     use shakmaty::{Chess, Position};
 
-    use super::{Database, PositionComparison};
+    use super::{Database, HeaderRanges, PositionComparison, RatedPlayers, pgn_eco};
+
+    #[test]
+    fn a_code_is_read_without_its_variation() {
+        let codes = ["A00", "e99", " B90/05 ", "F00", "B9", "", "B9é"];
+        assert_eq!(
+            codes.map(pgn_eco),
+            [Some(0), Some(499), Some(190), None, None, None, None]
+        );
+    }
+
+    #[test]
+    fn a_missing_rating_lies_in_no_range() {
+        let elos = [
+            ("2600", "2700"),
+            ("2590", "2610"),
+            ("2590", "2700"),
+            ("", "2600"),
+            ("0", "x"),
+        ];
+        for (players, expected) in [
+            (RatedPlayers::Both, [true, false, false, false, false]),
+            (RatedPlayers::One, [true, true, true, true, false]),
+            (RatedPlayers::Average, [true, true, true, false, false]),
+        ] {
+            let ranges = HeaderRanges {
+                ratings: Some((players, 2600..=u16::MAX)),
+                codes: None,
+            };
+            let admitted = elos.map(|(white, black)| ranges.admit(None, Some(white), Some(black)));
+            assert_eq!(admitted, expected, "{players:?}");
+            assert!(!ranges.admit(Some("A00"), None, None));
+        }
+    }
 
     fn fixture() -> Database {
         Database::open(Path::new("tests/fixtures/clean.zobrist")).unwrap()

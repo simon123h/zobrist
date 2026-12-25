@@ -15,15 +15,17 @@ import {
   type Shown,
   sameTab,
   save,
+  savesInPlace,
   settleBoard,
   type Tab,
   tabName,
+  tellSaved,
 } from "../board/tabs";
 import { isSaveKey } from "../component";
 import { ask } from "../ipc";
 import styles from "./Frame.module.css";
 
-const { waiting, closeQuestion, closeAnswers } = styles;
+const { closeQuestion, closeAnswers } = styles;
 
 export function hasUnappliedInput(tab: Tab) {
   const { panel, picture, pasteDraft } = tab;
@@ -118,17 +120,21 @@ export function usePaneChanges(
     }
     void check();
   }
-  async function saveInItsFile(game: number) {
+  const hasPlace = (game: number) => {
+    const picture = now(game)?.picture;
+    return !!picture && savesInPlace(picture);
+  };
+  async function saveInPlace(game: number) {
     const saved = await save(game, "Save", undefined, now, change);
-    const path = saved ? now(game)?.picture.file?.path : undefined;
-    if (path) boards.app.tell("gamesWritten", { path });
+    const picture = saved ? now(game)?.picture : undefined;
+    if (picture) tellSaved(boards.app, picture);
     return saved;
   }
   const cancel = () => setQuestion(undefined);
   const saveFirst = async () => {
     if (!question || saving) return;
     const { game, finish } = question;
-    if (hasDraft(game) || !now(game)?.picture.file) {
+    if (hasDraft(game) || !hasPlace(game)) {
       cancel();
       change({ type: "showTab", game });
       if (!hasDraft(game)) {
@@ -139,7 +145,7 @@ export function usePaneChanges(
     }
     setSaving(true);
     try {
-      if (await saveInItsFile(game)) {
+      if (await saveInPlace(game)) {
         if (!now(game)?.picture.unsaved && !hasDraft(game)) finish();
       } else {
         cancel();
@@ -176,7 +182,7 @@ export function usePaneChanges(
   };
   const saveAndClose = async (game: number) => {
     if (saving) return;
-    if (hasDraft(game) || !now(game)?.picture.file) {
+    if (hasDraft(game) || !hasPlace(game)) {
       keepTab();
       change({ type: "showTab", game });
       if (!hasDraft(game)) {
@@ -187,7 +193,7 @@ export function usePaneChanges(
     }
     setSaving(true);
     try {
-      if (await saveInItsFile(game)) closeSaved(game);
+      if (await saveInPlace(game)) closeSaved(game);
       else {
         keepTab();
         change({ type: "showTab", game });
@@ -261,7 +267,7 @@ export function usePaneChanges(
         </button>
         <button
           type="button"
-          className="actionButton"
+          className="actionButton mainButton"
           disabled={saving}
           onClick={() => saveAndClose(closing.game)}
         >
@@ -272,7 +278,7 @@ export function usePaneChanges(
   );
   const replacePrompt = question && (
     <dialog
-      className={waiting}
+      className={closeQuestion}
       aria-labelledby="replace-message"
       data-block-file-drop=""
       ref={(dialog) => {
@@ -292,34 +298,36 @@ export function usePaneChanges(
         {newest.current.tabs.findIndex((tab) => tab.game === question.game) + 1}{" "}
         has unsaved changes.
       </p>
-      <button
-        type="button"
-        className="actionButton"
-        disabled={saving}
-        onClick={cancel}
-      >
-        Cancel
-      </button>
-      <button
-        type="button"
-        className="actionButton"
-        disabled={saving}
-        onClick={saveFirst}
-      >
-        {hasDraft(question.game)
-          ? "Keep editing"
-          : now(question.game)?.picture.file
-            ? "Save"
-            : "Save…"}
-      </button>
-      <button
-        type="button"
-        className="actionButton"
-        disabled={saving}
-        onClick={() => question.finish()}
-      >
-        Discard
-      </button>
+      <div className={closeAnswers}>
+        <button
+          type="button"
+          className="actionButton"
+          disabled={saving}
+          onClick={cancel}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="actionButton"
+          disabled={saving}
+          onClick={() => question.finish()}
+        >
+          Discard
+        </button>
+        <button
+          type="button"
+          className="actionButton mainButton"
+          disabled={saving}
+          onClick={saveFirst}
+        >
+          {hasDraft(question.game)
+            ? "Keep editing"
+            : hasPlace(question.game)
+              ? "Save"
+              : "Save…"}
+        </button>
+      </div>
     </dialog>
   );
   return {

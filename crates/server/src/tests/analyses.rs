@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -53,6 +54,7 @@ async fn a_damaged_latest_version_only_hides_its_own_analysis() {
         preview.get(LIST, &preview.alice, StatusCode::OK).await,
         json!({
             "items":[{"id":intact,"title":"Alapin","version":1}],
+            "damaged":[{"id":damaged,"version":2}],
             "warning":"Some saved analyses are hidden because their latest version is damaged."
         })
     );
@@ -126,6 +128,70 @@ async fn a_second_device_sees_the_same_history_and_restore_preserves_both_versio
         preview.get(&uri, &preview.alice, StatusCode::OK).await,
         restored
     );
+}
+
+#[tokio::test]
+async fn the_versions_of_an_analysis_tell_when_they_were_saved_and_how_large_they_are() {
+    let preview = Preview::new();
+    let id = preview.create_analysis().await;
+    let uri = format!("{LIST}/{id}");
+    let edit = json!({"title":"Sicilian", "pgn":SECOND, "version":1});
+    preview
+        .api(save(&uri, &preview.alice, &edit), StatusCode::OK)
+        .await;
+    // A copy of the files can lose their times, so the first version has the later one here.
+    for (version, time) in [(1, 1_798_214_400), (2, 1_798_210_800)] {
+        fs::File::options()
+            .write(true)
+            .open(preview.alice_analysis(&id).join(format!("{version}.json")))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(time))
+            .unwrap();
+    }
+    let versions = format!("{uri}/versions");
+    // The stored JSON repeats the ID of 32 characters beside the title and the PGN.
+    assert_eq!(
+        preview.get(&versions, &preview.alice, StatusCode::OK).await,
+        json!([
+            {"version":2,"time":1_798_210_800,"bytes":107},
+            {"version":1,"time":1_798_214_400,"bytes":104}
+        ])
+    );
+    for (uri, code) in [
+        (versions, &preview.bob),
+        (
+            format!("{LIST}/{}/versions", "0".repeat(32)),
+            &preview.alice,
+        ),
+        (format!("{LIST}/unknown/versions"), &preview.alice),
+    ] {
+        assert_eq!(
+            preview.get(&uri, code, StatusCode::NOT_FOUND).await,
+            json!({"error":"Analysis not found."})
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_long_history_lists_its_newest_200_versions() {
+    let preview = Preview::new();
+    let id = preview.create_analysis().await;
+    let folder = preview.alice_analysis(&id);
+    for version in 2..=203 {
+        fs::write(folder.join(format!("{version}.json")), "damaged").unwrap();
+    }
+    let answer = preview
+        .get(
+            &format!("{LIST}/{id}/versions"),
+            &preview.alice,
+            StatusCode::OK,
+        )
+        .await;
+    let versions = answer.as_array().unwrap();
+    assert_eq!(versions.len(), 200);
+    assert_eq!(versions[0]["version"], 203);
+    assert_eq!(versions[0]["bytes"], 7);
+    assert_eq!(versions[199]["version"], 4);
 }
 
 #[tokio::test]
@@ -276,6 +342,40 @@ async fn malformed_paths_return_json_errors() {
             .get(path, &preview.alice, StatusCode::NOT_FOUND)
             .await;
     }
+}
+
+#[tokio::test]
+async fn a_refused_title_says_what_is_wrong_with_it() {
+    let preview = Preview::new();
+    let refusal = async |draft: Value| {
+        preview
+            .api(save(LIST, &preview.alice, &draft), StatusCode::BAD_REQUEST)
+            .await
+    };
+    for (title, message) in [
+        ("   ".to_owned(), "Enter a title."),
+        (
+            "a".repeat(201),
+            "The title is longer than 200 characters. Shorten it.",
+        ),
+        (
+            "Two\nlines".to_owned(),
+            "The title contains a character that cannot be stored. Type it again.",
+        ),
+    ] {
+        assert_eq!(
+            refusal(json!({"title":title, "pgn":PGN})).await,
+            json!({"error":message})
+        );
+    }
+    assert_eq!(
+        refusal(json!({"title":"Study", "pgn":PGN, "version":1})).await,
+        json!({"error":"Invalid version."})
+    );
+    let longest = json!({"title":"ä".repeat(200), "pgn":PGN});
+    preview
+        .api(save(LIST, &preview.alice, &longest), StatusCode::OK)
+        .await;
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@ import type { Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { browser } from "@wdio/globals";
 import type { TauriCapabilities } from "@wdio/tauri-service";
-import { startOver } from "./e2e/desktop-session";
+import { makeProfile, startOver } from "./e2e/desktop-session";
 import { startGameExports } from "./e2e/game-export";
 import { removeFolder } from "./e2e/remove-folder";
 
@@ -24,6 +24,7 @@ export const config: WebdriverIO.Config = {
   runner: "local",
   runnerEnv: { ZOBRIST_TEST_DATA: data },
   onPrepare: async () => {
+    makeProfile(data);
     exportsServer = await startGameExports();
   },
   // The caller provides the display. Without this line the runner would start one of its own.

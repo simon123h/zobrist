@@ -1,6 +1,6 @@
 //! Reads, creates and extends game databases. Reads, adds and replaces games in PGN files.
 //!
-//! # File format, version 2
+//! # File format, version 3
 //!
 //! A file only grows. Everything that was written stays where it is, and what is new follows it.
 //! All integers are little-endian unless a table says that they are numbers. A number holds seven
@@ -73,17 +73,27 @@
 //!
 //! An append that finds small segments at the end writes their games again in its own segment,
 //! which keeps their number small.
+//!
+//! A game that replaces another one keeps its number. Its segment is written again, and so are the
+//! position indexes from that game on. Its new tag names and values follow all others, so a
+//! segment can hold them without any game.
 
+mod annotations;
 mod codec;
 mod compose;
+mod game_set;
 mod import;
 mod index_file;
+mod list_tables;
+mod material;
 mod names;
 mod novelty;
 mod pending_write;
 mod pgn_file;
 mod pgn_history;
+mod placement;
 mod positions;
+mod preparation;
 mod query;
 mod reference;
 mod search_text;
@@ -92,17 +102,21 @@ mod storage;
 mod upgrade;
 mod writer;
 
+pub use annotations::{AnnotationKind, AnnotationQuery};
+pub use game_set::GameSet;
 pub use import::{
     ImportError, PgnReport, build_reference, import_pgn, import_pgn_export_for_task,
-    import_pgn_for_task, problem_line, read_pgn_entries, zip_pgns,
+    import_pgn_for_task, import_pgn_text_for_task, problem_line, read_pgn_entries, zip_pgns,
 };
+pub use material::{BishopSquares, MaterialQuery, SideMaterial};
 pub use names::{NameColumn, NameKind, NameList, NameQuery, NameRow};
 pub use novelty::Novelty;
 pub use pending_write::PendingWrite;
 pub use pgn_file::{
     PgnBatch, PgnGameRow, PgnWriteConflict, add_pgn_game, add_pgn_games, list_pgn_games,
-    read_pgn_game, replace_pgn_game,
+    read_listed_pgn_games, read_pgn_game, replace_pgn_game,
 };
+pub use placement::PlacementQuery;
 
 pub use pgn_history::{
     PgnHistory, PgnState, PgnStateDetails, delete_pgn_game, pgn_states, prepare_pgn_restore,
@@ -110,24 +124,28 @@ pub use pgn_history::{
 };
 
 pub use compose::{
-    AddedGames, AppendedGame, GameKey, append_database_game, append_database_game_excluding,
-    compose_collection,
+    AddedGames, GameKey, StoredGame, append_database_game, append_database_game_excluding,
+    compose_collection, replace_database_game,
+};
+pub use preparation::{
+    OpeningLine, PlayerRecord, Preparation, PreparedOpening, PreparedSide, PreparedVariation,
 };
 pub use query::{
-    ComparisonGame, ComparisonMove, DatabaseMove, GameColumn, GameList, GameQuery,
-    PositionComparison, PositionMatches, pgn_rating, pgn_year,
+    ComparisonGame, ComparisonMove, DatabaseMove, GameColumn, GameList, GameQuery, HeaderRanges,
+    PositionComparison, PositionMatches, RatedPlayers, pgn_eco, pgn_rating, pgn_year,
 };
 pub use reference::ReferenceCount;
-pub use search_text::SearchText;
+pub use search_text::{PlayerSearch, SearchText};
 
 pub use upgrade::upgrade_database;
-pub use writer::DatabaseWriter;
+pub use writer::{DatabaseWriter, publish_new};
 
 use std::error::Error;
 use std::fmt;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read};
 use std::iter;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,7 +156,9 @@ use storage::{PartReader, Place, Save, Source, State};
 use zobrist_core::game::Game;
 
 const MAGIC: &[u8; 8] = b"ZOBRIST\0";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+/// The version of the file format that this build reads and writes.
+pub const FORMAT_VERSION: u32 = VERSION;
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 /// Why a database could not be opened or a stored game could not be read.
@@ -207,6 +227,9 @@ struct Indexes {
     on_demand: OnceLock<codec::Dictionary>,
     shared_games: Mutex<Option<Arc<shared_games::SharedGames>>>,
     repertoire: Mutex<positions::Repertoire>,
+    annotated: Mutex<Option<game_set::Answer<AnnotationQuery>>>,
+    with_material: Mutex<Option<game_set::Answer<MaterialQuery>>>,
+    with_placement: Mutex<Option<game_set::Answer<PlacementQuery>>>,
 }
 
 /// An open database. Opening it reads its directories, and every block of games is verified when
@@ -231,12 +254,12 @@ impl Database {
     /// Reads the same handle for which the caller obtained a file identity.
     pub fn from_file(file: File) -> Result<Self, OpenError> {
         let source = Arc::new(Source::new(file));
-        let mut place = Place::newest(&source)?;
+        let mut place = Place::newest(&source, VERSION)?;
         loop {
             let opened = Self::at(Arc::clone(&source), place);
             // An append can replace the place while it is read.
             let current = match opened {
-                Err(OpenError::Damaged) => Place::newest(&source)?,
+                Err(OpenError::Damaged) => Place::newest(&source, VERSION)?,
                 _ => place,
             };
             if current == place {
@@ -274,6 +297,25 @@ impl Database {
         Ok(State::verify(&self.source, &self.state.segments)?)
     }
 
+    /// Reads the whole index and compares its checksums with the stored ones. An index is also
+    /// damaged if it leaves so many games that they need one.
+    ///
+    /// Such a collection still answers everything from its games, but slowly.
+    pub fn verify_index(&self) -> Result<(), OpenError> {
+        let pieces = self.index.as_ref().map_or(&[][..], |index| &index.pieces);
+        // One that could not be opened leaves all games.
+        let covered = pieces.last().map_or(0, |piece| piece.covered.games);
+        if self.index.is_none() && !self.state.indexes.is_empty()
+            || self.game_count() - covered >= writer::UNINDEXED
+        {
+            return Err(OpenError::Damaged);
+        }
+        for piece in pieces {
+            piece.verify()?;
+        }
+        Ok(())
+    }
+
     /// The number of games in the collection.
     #[must_use]
     pub fn game_count(&self) -> u64 {
@@ -308,21 +350,29 @@ impl Database {
         self.games_from(0, codec::Location::default())
     }
 
+    /// Reads games in stored order, starting with the one that has this original number.
+    /// The iterator stops after the first read or decoding error.
+    pub fn games_starting_at(
+        &self,
+        number: NonZeroU64,
+    ) -> Result<impl Iterator<Item = Result<Game, OpenError>> + '_, OpenError> {
+        let target = (number.get() - 1).min(self.game_count());
+        let (first, location) = self.near(target);
+        let mut decoder = codec::Decoder::new(self, first, location)?;
+        for _ in first..target {
+            decoder.skip_stored_game()?;
+        }
+        Ok(remaining_games(decoder))
+    }
+
     fn games_from(
         &self,
         number: u64,
         location: codec::Location,
     ) -> Result<impl Iterator<Item = Result<Game, OpenError>> + '_, OpenError> {
-        let mut decoder = codec::Decoder::new(self, number, location)?;
-        let mut finished = false;
-        Ok(iter::from_fn(move || {
-            if finished {
-                return None;
-            }
-            let next = decoder.next_game();
-            finished = !matches!(next, Ok(Some(_)));
-            next.map_err(OpenError::from).transpose()
-        }))
+        Ok(remaining_games(codec::Decoder::new(
+            self, number, location,
+        )?))
     }
 
     /// Reads the games after these.
@@ -344,6 +394,20 @@ impl Database {
     fn reader(&self, part: usize, position: u64) -> io::Result<PartReader<'_>> {
         PartReader::new(&self.source, &self.state.segments, part, position)
     }
+}
+
+fn remaining_games(
+    mut decoder: codec::Decoder<'_>,
+) -> impl Iterator<Item = Result<Game, OpenError>> + '_ {
+    let mut finished = false;
+    iter::from_fn(move || {
+        if finished {
+            return None;
+        }
+        let next = decoder.next_game();
+        finished = !matches!(next, Ok(Some(_)));
+        next.map_err(OpenError::from).transpose()
+    })
 }
 
 fn read_bytes<const N: usize>(source: &mut impl Read) -> io::Result<[u8; N]> {

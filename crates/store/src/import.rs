@@ -9,10 +9,16 @@ use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use sha2::{Digest, Sha256};
 use shakmaty::Outcome;
 use zip::ZipArchive;
-use zobrist_core::game::Move;
-use zobrist_core::pgn::{self, Entry};
+use zobrist_core::game::{Game, Move};
+use zobrist_core::pgn::{self, Entry, Problem, Reason};
 
 use crate::{DatabaseWriter, PendingWrite};
+
+/// A compressed file may always hold this many bytes of PGN, however small it is.
+const SMALL_PGN: u64 = 64 << 20;
+/// A larger PGN may have this many times the size of its compressed file. Real collections have
+/// 3 to 14 times that size.
+const LARGEST_EXPANSION: u64 = 32;
 
 /// Totals for PGN entries read in source order.
 #[derive(Default)]
@@ -25,7 +31,7 @@ pub struct PgnReport {
     pub variations: usize,
     /// Comments across all games.
     pub comments: usize,
-    /// Damaged games and runs of stray text.
+    /// Damaged games, games left out and runs of stray text.
     pub problems: usize,
 }
 
@@ -127,6 +133,7 @@ pub fn build_reference(sources: &[PathBuf], destination: &Path) -> io::Result<(u
 
 /// Reads the PGN once and publishes a new database after all games and diagnostics are written.
 /// A ZIP must contain a single PGN. A `.pgn.zst` file may contain several Zstandard frames.
+/// A PGN that is far larger than its compressed file is refused, unless it is given unpacked.
 /// An existing destination is refused. `diagnostics` receives each problem as `Some` in source
 /// order, then `None` to finish writing the report before the destination is published.
 pub fn import_pgn(
@@ -157,6 +164,7 @@ pub fn import_pgn_for_task<T>(
     before_publication: impl FnOnce() -> T,
 ) -> Result<(PgnReport, T), ImportError> {
     let file = File::open(source).map_err(ImportError::Read)?;
+    let compressed = file.metadata().map_err(ImportError::Read)?.len();
     let mut import = StagedPgn::new(destination, task, diagnostics)?;
     let collect = |entry| import.push(&entry);
     let extension = source.extension().unwrap_or_default();
@@ -188,7 +196,7 @@ pub fn import_pgn_for_task<T>(
             )
             .map_err(|error| ImportError::Read(zip_error(error)))?;
         read_pgn_entries(
-            game_file,
+            Unpacked::new(game_file, compressed),
             |error| ImportError::Read(zip_error(error)),
             collect,
         )?;
@@ -211,7 +219,7 @@ pub fn import_pgn_for_task<T>(
             written: 0,
         };
         read_pgn_entries(
-            stream,
+            Unpacked::new(stream, compressed),
             |error| {
                 ImportError::Read(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -226,48 +234,87 @@ pub fn import_pgn_for_task<T>(
     import.finish(before_publication)
 }
 
-/// Import an in-memory PGN export. Require at least one complete, tagged game and
-/// reject the whole export if a game is damaged or uses unsupported rules.
-pub fn import_pgn_export_for_task<T>(
-    bytes: &[u8],
+/// Imports PGN text under the same rules as [`import_pgn_for_task`] imports a file.
+pub fn import_pgn_text_for_task<T>(
+    text: &str,
     destination: &Path,
     task: &PendingWrite,
     before_publication: impl FnOnce() -> T,
 ) -> Result<(PgnReport, T), ImportError> {
-    let invalid = |number: u64| {
-        ImportError::Read(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Game {number} is missing, incomplete or unsupported."),
+    let mut import = StagedPgn::new(destination, task, |_| Ok(()))?;
+    read_pgn_entries(text.as_bytes(), ImportError::Read, |entry| {
+        import.push(&entry)
+    })?;
+    import.finish(before_publication)
+}
+
+/// Imports an in-memory PGN export. Leaves out a complete game whose start position is not legal
+/// or whose variant is not supported, and tells `diagnostics` like [`import_pgn`]. Refuses the
+/// whole export if a game is damaged or cut off, or if no game remains.
+pub fn import_pgn_export_for_task<T>(
+    bytes: &[u8],
+    destination: &Path,
+    task: &PendingWrite,
+    diagnostics: impl FnMut(Option<String>) -> io::Result<()>,
+    before_publication: impl FnOnce() -> T,
+) -> Result<(PgnReport, T), ImportError> {
+    let refused = |reason| ImportError::Read(io::Error::new(io::ErrorKind::InvalidData, reason));
+    let damaged = |number: u64| {
+        refused(format!(
+            "Game {number} is missing, incomplete or unsupported. Check it and try again."
         ))
     };
-    let mut import = StagedPgn::new(destination, task, |_| Ok(()))?;
+    let mut import = StagedPgn::new(destination, task, diagnostics)?;
+    let mut number = 0;
     let mut result = Ok(());
     let read = pgn::read_complete_games(bytes, |entry| {
-        if result.is_ok() {
-            result = match &entry {
-                Entry::Game {
-                    game,
-                    problem: None,
-                    range: Some(_),
-                } if !game.tags().is_empty()
-                    && matches!(
-                        game.tag("Variant"),
-                        None | Some("Standard" | "From Position" | "Chess960")
-                    ) =>
-                {
-                    import.push(&entry)
-                }
-                Entry::Game { .. } | Entry::StrayText { .. } => {
-                    Err(invalid(import.report.games + 1))
-                }
-            };
+        if result.is_err() {
+            return;
         }
+        number += 1;
+        result = match &entry {
+            Entry::Game {
+                game,
+                problem,
+                range: Some(_),
+                ..
+            } if !game.tags().is_empty() => match (unsupported(game, problem.as_ref()), problem) {
+                (Some(reason), _) => import.leave_out(left_out_line(number, game, &reason)),
+                (None, None) => import.push(&entry),
+                (None, Some(_)) => Err(damaged(number)),
+            },
+            Entry::Game { .. } | Entry::StrayText { .. } => Err(damaged(number)),
+        };
     });
     result?;
-    if read.is_err() || import.report.games == 0 {
-        return Err(invalid(import.report.games + 1));
+    if read.is_err() || number == 0 {
+        return Err(damaged(number + 1));
+    }
+    if import.report.games == 0
+        && let Some(line) = task.pgn_progress().2
+    {
+        return Err(refused(format!("{line} No game remains.")));
     }
     import.finish(before_publication)
+}
+
+/// Why zobrist cannot hold a game of an export, although the game itself is not damaged.
+fn unsupported(game: &Game, problem: Option<&Problem>) -> Option<String> {
+    match game.tag("Variant") {
+        None | Some("Standard" | "From Position" | "Chess960") => problem
+            .is_some_and(|problem| problem.reason == Reason::InvalidFen)
+            .then(|| "its start position is not legal".to_owned()),
+        Some(variant) => Some(format!("the variant {variant} is not supported")),
+    }
+}
+
+/// Names a game of an export by its chapter on Lichess, or else by its event.
+fn left_out_line(number: u64, game: &Game, reason: &str) -> String {
+    let name = game
+        .tag("ChapterName")
+        .or_else(|| game.tag("Event"))
+        .map_or_else(String::new, |name| format!(" “{name}”"));
+    format!("Game {number}{name} was left out: {reason}.")
 }
 
 struct StagedPgn<'a, F> {
@@ -306,6 +353,13 @@ impl<'a, F: FnMut(Option<String>) -> io::Result<()>> StagedPgn<'a, F> {
             self.writer.push(game).map_err(ImportError::Create)?;
         }
         Ok(())
+    }
+
+    fn leave_out(&mut self, line: String) -> Result<(), ImportError> {
+        self.task.check().map_err(ImportError::Create)?;
+        self.report.problems += 1;
+        self.task.record_pgn_progress(&self.report, Some(&line));
+        (self.diagnostics)(Some(line)).map_err(ImportError::Create)
     }
 
     fn finish<T>(
@@ -379,6 +433,34 @@ fn zip_error(error: impl std::fmt::Display) -> io::Error {
         io::ErrorKind::InvalidData,
         format!("Could not read the ZIP archive. {error}"),
     )
+}
+
+/// The PGN of a compressed file. Reading fails once it is far larger than its file.
+struct Unpacked<R> {
+    pgn: R,
+    allowed: u64,
+}
+
+impl<R> Unpacked<R> {
+    fn new(pgn: R, compressed: u64) -> Self {
+        Self {
+            pgn,
+            allowed: compressed.saturating_mul(LARGEST_EXPANSION).max(SMALL_PGN),
+        }
+    }
+}
+
+impl<R: Read> Read for Unpacked<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.pgn.read(buffer)?;
+        self.allowed = self.allowed.checked_sub(count as u64).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The PGN is far larger than its file. Unpack it yourself and import the PGN.",
+            )
+        })?;
+        Ok(count)
+    }
 }
 
 // A frame boundary can fall in the middle of a game. Only the end of the last frame

@@ -11,7 +11,10 @@ use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
 use shakmaty::{Chess, Move, Position as _};
 use zobrist_core::pgn::{self, Entry};
 use zobrist_fuzz::{Collection, random, scratch, seal_index, within_memory, write};
-use zobrist_store::{Database, DatabaseWriter, GameColumn, GameQuery, OpenError};
+use zobrist_store::{
+    Database, DatabaseWriter, GameColumn, GameQuery, HeaderRanges, NameColumn, NameKind, NameQuery,
+    OpenError, PgnGameRow, RatedPlayers,
+};
 
 const GAMES: &[u8] = include_bytes!("../../demo/reference.pgn");
 /// The store writes an index for this many games.
@@ -24,6 +27,8 @@ struct Sound {
     /// Sound indexes of the whole collection and of its first games.
     indexes: [Vec<u8>; 2],
     targets: Vec<Chess>,
+    /// White in the first game.
+    player: String,
     /// The first legal move of each target.
     moves: Vec<(Chess, Move)>,
 }
@@ -68,6 +73,7 @@ fn sound() -> Sound {
     }
     Sound {
         path: scratch.join("indexed.zobrist"),
+        player: games[0].tag("White").expect("a player").to_owned(),
         collection,
         twin: Database::open(&twin).expect("a sound database"),
         indexes,
@@ -84,13 +90,27 @@ fn check(bytes: &[u8], sound: &Sound) {
     collection.indexes.push(bytes.to_vec());
     write(&sound.path, &collection.file());
     let mut database = Database::open(&sound.path).expect("a sound database");
+    let checked = database.verify_index();
+    assert!(matches!(checked, Ok(()) | Err(OpenError::Damaged)));
     let page = NonZeroUsize::MIN;
     let sorted = GameQuery {
-        player: Some("a".to_owned()),
+        players: vec!["a".to_owned()],
         sort: GameColumn::Date,
         ..GameQuery::default()
     };
-    for query in [GameQuery::default(), sorted] {
+    let filtered = GameQuery {
+        events: vec!["a".to_owned()],
+        years: Some(1900..=2024),
+        results: vec!["1-0".to_owned()],
+        ranges: HeaderRanges {
+            ratings: Some((RatedPlayers::One, 1000..=3000)),
+            codes: None,
+        },
+        sort: GameColumn::White,
+        descending: true,
+        ..GameQuery::default()
+    };
+    for query in [GameQuery::default(), sorted, filtered] {
         let rows = database.query(&query, Some(page));
         assert!(matches!(rows, Ok(_) | Err(OpenError::Damaged)));
     }
@@ -99,6 +119,19 @@ fn check(bytes: &[u8], sound: &Sound) {
         let game = database.game(number);
         assert!(matches!(game, Ok(_) | Err(OpenError::Damaged)));
     }
+    let everyone = |_: &PgnGameRow| true;
+    for kind in [NameKind::Player, NameKind::Event] {
+        let query = NameQuery {
+            kind,
+            find: String::new(),
+            sort: NameColumn::Elo,
+            descending: false,
+        };
+        let names = database.names(&query, page, everyone);
+        assert!(matches!(names, Ok(_) | Err(OpenError::Damaged)));
+    }
+    let prepared = database.preparation(&sound.player, everyone);
+    assert!(matches!(prepared, Ok(_) | Err(OpenError::Damaged)));
     let counts = database.reference_counts(&sound.moves);
     assert!(matches!(counts, Ok(_) | Err(OpenError::Damaged)));
     let compare = |sources: &[Database], target, san, years| {

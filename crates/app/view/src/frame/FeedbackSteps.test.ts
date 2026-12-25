@@ -10,15 +10,15 @@ vi.mock("../ipc", () => ({ ask: vi.fn(), answersOnTheirWay: vi.fn() }));
 vi.mock("../components/list", () => ({ components: [] }));
 
 const picture = { fen: "start" } as GamePicture;
-const onAssistant = apply(
+const onFeedback = apply(
   { tabs: [], shownTab: undefined, page: "Home" },
-  { type: "showPage", page: "Assistant" },
+  { type: "showPage", page: "Feedback" },
 );
 const started: Recording = { active: true, steps: [] };
 
 function navigate(start: Recording, changes: readonly Change[]) {
   let recording = start;
-  let shown: Shown = onAssistant;
+  let shown: Shown = onFeedback;
   for (const change of changes) {
     const before = shown;
     shown = apply(before, change);
@@ -43,7 +43,7 @@ test("a recording keeps visits to Files, boards and Settings in order and nothin
         type: "openDocument",
         document: { path: "/private.pgn", title: "Private", page: "Files" },
       },
-      { type: "showPage", page: "Assistant" },
+      { type: "showPage", page: "Feedback" },
     ]),
   ).toEqual({
     active: true,
@@ -116,7 +116,7 @@ test("nothing is recorded before the start or after the stop", () => {
   );
 });
 
-test("the Assistant entry describes an active recording at either width and keeps its name", () => {
+test("the Feedback entry describes an active recording at either width and keeps its name", () => {
   for (const open of [true, false]) {
     const bar = (recording: boolean) =>
       renderToStaticMarkup(
@@ -124,6 +124,8 @@ test("the Assistant entry describes an active recording at either width and keep
           open,
           recording,
           currentPage: "Settings",
+          assistantOpen: false,
+          onAssistant: vi.fn(),
           onChoose: vi.fn(),
           onOpen: vi.fn(),
           onDrag: vi.fn(),
@@ -134,7 +136,7 @@ test("the Assistant entry describes an active recording at either width and keep
     expect(bar(false)).not.toContain("aria-description");
     expect(bar(true).match(/<button[^>]*aria-description[^>]*>/g)).toEqual([
       expect.stringMatching(
-        /aria-label="Assistant".* aria-description="Recording steps"/,
+        /aria-label="Feedback".* aria-description="Recording steps"/,
       ),
     ]);
   }

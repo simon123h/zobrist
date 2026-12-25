@@ -7,8 +7,17 @@ import {
   DatabasesPage,
   databaseWritten,
   openDatabase,
+  trainRepertoire,
 } from "./DatabasesPage";
-import { cloudAt, explorerAt, positionSearch } from "./positionSearch";
+import { LichessStudies } from "./LichessStudies";
+import { PgnImport } from "./PgnImport";
+import {
+  cloudAt,
+  cloudSession,
+  explorerAt,
+  positionSearch,
+} from "./positionSearch";
+import { TrainingToday } from "./TrainingToday";
 
 export const databases = {
   name: "Databases",
@@ -53,7 +62,14 @@ export const databases = {
         <DatabasesPage app={app} active={active ?? true} {...options} />
       ),
   },
+  today: TrainingToday,
+  imports: [
+    { place: "Lichess", part: "Studies", view: LichessStudies },
+    { place: "PGN file", part: "File", view: PgnImport },
+  ],
   hears: {
+    zobristAccountChanged: () => cloudSession.accountChanged(),
+    trainRepertoire: (detail) => trainRepertoire(detail),
     convertPgn: ({ path }, app) => convertPgn(path, app),
     databaseWritten: ({ path }) => databaseWritten(path),
     openDatabase: (detail, app) => openDatabase(detail, app),

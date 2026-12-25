@@ -8,13 +8,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { isSaveKey } from "../component";
+import { Answered, isSaveKey } from "../component";
 import type { BoardAppearance } from "../generated/BoardAppearance";
 import type { BoardPalette } from "../generated/BoardPalette";
 import type { PieceSet } from "../generated/PieceSet";
 import { ask } from "../ipc";
 import board from "./Board.module.css";
 import styles from "./BoardSettings.module.css";
+import { chooseOwnBoard, useOwnBoard } from "./ownBoard";
 
 const { squares } = board;
 const {
@@ -30,7 +31,8 @@ const {
   pieces: pieceRow,
   pair,
   sizeRow,
-  coordinates,
+  checkbox,
+  note,
   drawingGuide,
   refusal,
 } = styles;
@@ -47,7 +49,7 @@ const palettes: readonly [BoardPalette, string][] = [
   ["lavender", "Lavender"],
   ["rose", "Rose"],
 ];
-const pieceSets: readonly [PieceSet, string][] = [
+export const pieceSets: readonly [PieceSet, string][] = [
   ["cburnett", "Cburnett"],
   ["merida", "Merida"],
   ["mpchess", "MPChess"],
@@ -85,6 +87,16 @@ const BoardSettings = createContext<
     })
   | null
 >(null);
+
+/** Whether a board without a choice of its own shows the repertoire moves. */
+export function useHighlightedRepertoire() {
+  return use(BoardSettings)?.selection?.markRepertoire ?? false;
+}
+
+/** The moves of a held piece that show how good they are. */
+export function useRatedMoves() {
+  return use(BoardSettings)?.selection?.ratedMoves ?? "none";
+}
 
 export function BoardSettingsProvider({ children }: { children: ReactNode }) {
   const loaded = use(initial);
@@ -179,14 +191,26 @@ export function BoardAppearanceDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function BoardSettingsForm({ onClose }: { onClose?: () => void }) {
+export function BoardSettingsForm({
+  onClose,
+  moveHints = true,
+}: {
+  onClose?: () => void;
+  /** Whether the boards can colour moves of the repertoire and of the engine. */
+  moveHints?: boolean;
+}) {
   const settings = use(BoardSettings);
+  const answered = use(Answered);
   const colours = useId();
   const coloursLegend = useId();
   const pieces = useId();
   const piecesLegend = useId();
   const sizeId = useId();
   const displayLegend = useId();
+  const repertoireLegend = useId();
+  const liveLegend = useId();
+  const ownLegend = useId();
+  const own = useOwnBoard();
   if (!settings) throw new Error("Board settings need a window.");
   const { selection: appearance, save, flushSize, error } = settings;
 
@@ -324,7 +348,7 @@ export function BoardSettingsForm({ onClose }: { onClose?: () => void }) {
                   <RotateCcw aria-hidden="true" />
                 </button>
               </div>
-              <label className={coordinates}>
+              <label className={checkbox}>
                 <input
                   type="checkbox"
                   checked={appearance.showCoordinates}
@@ -334,6 +358,79 @@ export function BoardSettingsForm({ onClose }: { onClose?: () => void }) {
                 />
                 Show coordinates
               </label>
+            </fieldset>
+            {moveHints && answered("RepertoireMoves") && (
+              <fieldset aria-labelledby={repertoireLegend}>
+                <legend id={repertoireLegend}>Opening repertoire</legend>
+                <label className={checkbox}>
+                  <input
+                    type="checkbox"
+                    checked={appearance.markRepertoire}
+                    onChange={({ currentTarget: { checked } }) =>
+                      save({ ...appearance, markRepertoire: checked })
+                    }
+                  />
+                  Highlight repertoire moves
+                </label>
+                <p className={note}>
+                  Point at a piece to see its moves. Each board has a button to
+                  show or hide them there.
+                </p>
+              </fieldset>
+            )}
+            {moveHints && answered("LiveAnalysis") && (
+              <fieldset aria-labelledby={liveLegend}>
+                <legend id={liveLegend}>Live analysis</legend>
+                <label className={checkbox}>
+                  <input
+                    type="checkbox"
+                    checked={appearance.ratedMoves !== "none"}
+                    onChange={({ currentTarget: { checked } }) =>
+                      save({
+                        ...appearance,
+                        ratedMoves: checked ? "outsideRepertoire" : "none",
+                      })
+                    }
+                  />
+                  Colour the squares of a held piece
+                </label>
+                <label className={checkbox}>
+                  <input
+                    type="checkbox"
+                    disabled={appearance.ratedMoves === "none"}
+                    checked={appearance.ratedMoves === "all"}
+                    onChange={({ currentTarget: { checked } }) =>
+                      save({
+                        ...appearance,
+                        ratedMoves: checked ? "all" : "outsideRepertoire",
+                      })
+                    }
+                  />
+                  Rate repertoire moves too
+                </label>
+                <p className={note}>
+                  Your default engine rates each move, from dark green for the
+                  best to red for a blunder. Moves of your repertoire have a
+                  violet frame.
+                </p>
+              </fieldset>
+            )}
+            <fieldset aria-labelledby={ownLegend}>
+              <legend id={ownLegend}>Zobrist's own board</legend>
+              <label className={checkbox}>
+                <input
+                  type="checkbox"
+                  checked={own}
+                  onChange={({ currentTarget: { checked } }) =>
+                    chooseOwnBoard(checked)
+                  }
+                />
+                Try the new board
+              </label>
+              <p className={note}>
+                So far it draws the previews of games and lines. The board you
+                play on follows. You can switch back at any time.
+              </p>
             </fieldset>
             <details className={drawingGuide}>
               <summary>Arrows and circles</summary>

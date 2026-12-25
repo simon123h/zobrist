@@ -6,6 +6,9 @@
 //!
 //! [`game`] holds the game model: tags, start position, a tree of legal moves with variations,
 //! comments, and annotation symbols, and the result. [`editor`] navigates and edits those games.
+//! [`ending`] tells when the rules end one.
+//! [`puzzle`] judges the moves of a player who solves a game as a puzzle, and [`recall`] tells when
+//! it comes back.
 //! [`pgn`] reads PGN bytes into games and never drops one: a game that cannot be read completely
 //! keeps every move before its first problem and comes with a [`pgn::Problem`].
 //!
@@ -27,7 +30,12 @@
 
 pub mod comment;
 pub mod editor;
+pub mod ending;
 pub mod game;
+pub mod openings;
 pub mod pgn;
 pub mod position;
+pub mod puzzle;
+pub mod recall;
+pub mod rules;
 pub mod shapes;

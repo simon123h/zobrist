@@ -1,0 +1,219 @@
+/* An open database and an open PGN file or folder share these styles. */
+.document {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-bottom: var(--page-content-gap);
+}
+.document > :not([role="toolbar"], dialog) {
+  margin-inline: var(--page-content-inset);
+}
+
+.title {
+  min-width: 0;
+  max-width: min(100%, 280px);
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.total {
+  color: var(--file-line-color);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The bar follows the Files toolbar. In a tile it has no row of its own to fill. */
+.bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  min-height: 34px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--list-line-color);
+  font-size: 12px;
+  font-weight: 500;
+}
+section > .bar {
+  padding: var(--page-row-padding) var(--page-row-inset);
+}
+.bar > :is(h1, h2, span, p) {
+  margin: 0 var(--files-toolbar-gap) 0 0;
+}
+.bar > :is(h1, h2) {
+  margin-left: calc(var(--page-content-inset) - var(--page-row-inset));
+}
+/* A click selects a game and shows a text here. The room for it is fixed, so the bar never wraps
+   and moves the list between the two clicks of a double-click. */
+.bar > span[role="status"] {
+  flex: 1 1 70px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-left: var(--tab-strip-gap);
+  color: var(--analysis-accent);
+}
+.bar > .divider {
+  height: 15px;
+  margin: 0 4px 0 0;
+  border-left: 1px solid var(--button-line-color);
+}
+.bar > .pages {
+  margin-left: auto;
+  color: var(--file-line-color);
+  font-variant-numeric: tabular-nums;
+}
+.trigger {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: var(--button-corner-radius);
+  background: transparent;
+  white-space: nowrap;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.trigger svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: var(--icon-button-icon-stroke);
+}
+.trigger[aria-haspopup] svg:last-child:not(:first-child) {
+  width: 12px;
+  height: 12px;
+}
+.trigger[aria-pressed="true"] {
+  color: var(--analysis-accent);
+}
+.trigger:enabled:hover,
+.trigger[aria-expanded="true"] {
+  background: var(--analysis-tint);
+  color: var(--analysis-accent);
+}
+.trigger:disabled {
+  color: var(--dim-icon-button-color);
+  cursor: default;
+}
+.views {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.views + .divider {
+  margin-left: 4px;
+}
+.find {
+  box-sizing: border-box;
+  flex: 9 1 100px;
+  min-width: 100px;
+  max-width: 170px;
+  height: 26px;
+  margin-left: 4px;
+  padding: var(--field-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--background-color);
+  color: var(--text-color);
+  font: inherit;
+}
+select.find {
+  flex: none;
+}
+.badge {
+  color: var(--analysis-accent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.message {
+  margin: var(--files-toolbar-gap) 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* WebKit resets the scroll position of a hidden box that is itself a query container, so its parent is the container. */
+.tableWidth {
+  container: games / inline-size;
+  display: flex;
+}
+.table {
+  flex: 1;
+  overflow: auto;
+  scrollbar-color: var(--tile-scrollbar-color) transparent;
+  scrollbar-width: thin;
+}
+.table table {
+  margin-top: 0;
+  min-width: calc(31rem + var(--column-change, 0rem));
+  user-select: none;
+}
+.table th {
+  position: sticky;
+  top: 0;
+  background: var(--background-color);
+  z-index: 1;
+}
+.table th.detail {
+  width: 5.5rem;
+}
+.table th.figure {
+  width: 6.5rem;
+}
+.table th.span {
+  width: 6.5rem;
+}
+.table tbody[inert] {
+  opacity: 0.55;
+}
+.table tbody tr[aria-selected="true"] {
+  background: var(--analysis-tint);
+}
+.table tbody tr[aria-selected="true"] td:first-child {
+  color: var(--analysis-accent);
+  box-shadow: inset var(--analysis-branch-line) 0 var(--analysis-accent);
+}
+.table button {
+  scroll-margin-block: var(--list-row-height) var(--tab-strip-gap);
+}
+@container games (width < 600px) {
+  .table table {
+    min-width: 100%;
+    width: calc(
+      23rem +
+      var(--column-change, 0rem) +
+      var(--list-date-width) +
+      var(--list-result-width)
+    );
+  }
+}
+.sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tab-strip-gap);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.table .sort {
+  width: 100%;
+  height: 100%;
+}
+
+th[aria-sort] .sort {
+  font-weight: var(--heading-weight);
+}

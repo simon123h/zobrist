@@ -188,12 +188,15 @@
   flex: 1 1 270px;
   overflow-wrap: anywhere;
 }
-.eventHeader h2,
-.dialog h2 {
+.eventHeader h2 {
   margin: 0 0 4px;
   font-size: 20px;
   line-height: 1.3;
   letter-spacing: -0.035em;
+}
+.dialog h2 {
+  margin: 0;
+  font-size: var(--collection-heading-size);
 }
 .controls {
   margin-left: auto;
@@ -342,11 +345,7 @@
 }
 .dialog {
   max-width: min(90vw, var(--dialog-width));
-  border: 1px solid var(--analysis-line);
-  border-radius: var(--user-icon-radius);
   padding: var(--collection-gap);
-  background: var(--top-bar-background-color);
-  box-shadow: var(--popover-shadow);
   color: var(--analysis-muted);
   overflow-wrap: anywhere;
 }

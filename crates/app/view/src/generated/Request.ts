@@ -8,6 +8,7 @@ import type { DatabasePositionQuery } from "./DatabasePositionQuery";
 import type { DatabaseVariation } from "./DatabaseVariation";
 import type { EditableTag } from "./EditableTag";
 import type { GameResult } from "./GameResult";
+import type { InsertedGame } from "./InsertedGame";
 import type { ListedPgnGame } from "./ListedPgnGame";
 import type { MoveEdit } from "./MoveEdit";
 import type { MoveSymbol } from "./MoveSymbol";
@@ -40,15 +41,19 @@ text: string, } | { "type": "OpenGameLink",
 /**
  * The link entered by the player.
  */
-link: string, } | { "type": "OpenDatabaseGame" } & DatabaseGameTarget | { "type": "AddDatabaseVariation" } & DatabaseVariation | { "type": "SearchDatabasePosition" } & DatabasePositionQuery | { "type": "CompareDatabasePosition" } & DatabaseComparisonQuery | { "type": "CheckDatabaseLine" } & DatabaseLineQuery | { "type": "LookupCloud" } & CloudLookup | { "type": "AddCloudVariation" } & CloudVariation | { "type": "LookupTablebase", 
+link: string, } | { "type": "OpenDatabaseGame" } & DatabaseGameTarget | { "type": "AddDatabaseVariation" } & DatabaseVariation | { "type": "InsertGame" } & InsertedGame | { "type": "CiteGame" } & InsertedGame | { "type": "SearchDatabasePosition" } & DatabasePositionQuery | { "type": "CompareDatabasePosition" } & DatabaseComparisonQuery | { "type": "CheckDatabaseLine" } & DatabaseLineQuery | { "type": "LookupCloud" } & CloudLookup | { "type": "AddCloudVariation" } & CloudVariation | { "type": "LookupTablebase", 
 /**
  * The open game on the board.
  */
 game: number, 
 /**
- * The position revision the board displayed at the click.
+ * The position revision the board displayed.
  */
-revision: number, } | { "type": "GamePgn", 
+revision: number, 
+/**
+ * Sends the position to Lichess. Otherwise only the player's files answer.
+ */
+online: boolean, } | { "type": "GamePgn", 
 /**
  * The open game's number.
  */

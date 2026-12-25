@@ -29,7 +29,8 @@
   user-select: none;
 }
 
-.entry[aria-current="page"] {
+.entry[aria-current="page"],
+.entry[aria-expanded="true"] {
   background-color: var(--current-entry-background-color);
   color: var(--current-entry-color);
 }

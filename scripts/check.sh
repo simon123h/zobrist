@@ -59,15 +59,21 @@ need() {
   exit 2
 }
 workflow=.github/workflows/ci.yml
-for tool in ${code:+cargo-nextest cargo-deny}; do
-  pinned_version=$(sed -nE "/^[[:space:]]*tool:/s/.*[ ,]${tool}@([^,[:space:]]+).*/\1/p" "$workflow")
+for tool in ${code:+cargo-nextest cargo-deny wasm-bindgen}; do
+  pinned_version=$(sed -nE "/^[[:space:]]*tool:/s/.*[ ,]${tool}@([^,[:space:]]+).*/\1/p" "$workflow" | sort -u)
   if [ -z "$pinned_version" ]; then
     echo "check.sh: Pin $tool as $tool@VERSION on the tool line in $workflow." >&2
     exit 2
   fi
-  install_hint="Install with: cargo install --locked $tool --version $pinned_version"
+  package=$tool
+  [ "$tool" = wasm-bindgen ] && package=wasm-bindgen-cli
+  install_hint="Install with: cargo install --locked $package --version $pinned_version"
   need "$tool" "$install_hint"
-  active_version=$(cargo "${tool#cargo-}" --version | awk 'NR == 1 {print $2}')
+  case "$tool" in
+    cargo-*) program=(cargo "${tool#cargo-}") ;;
+    *) program=("$tool") ;;
+  esac
+  active_version=$("${program[@]}" --version | awk 'NR == 1 {print $2}')
   if [ "$active_version" != "$pinned_version" ]; then
     echo "check.sh: $tool $active_version is active. $workflow pins $pinned_version. $install_hint" >&2
     exit 2
@@ -110,6 +116,8 @@ export CARGO_BUILD_WARNINGS=deny
 run pnpm --dir "$view" install --frozen-lockfile
 run pnpm --dir "$view" run build
 if [ -n "$code" ]; then
+  # The type check reads the types of crates/browser, which this build writes.
+  run pnpm --dir "$view" run build:web
   run pnpm --dir "$view" run lint
   run pnpm --dir "$view" run typecheck
   run pnpm --dir "$view" run test
@@ -122,6 +130,10 @@ if [ -n "$code" ]; then
   run cargo nextest run --workspace --all-features --locked --no-tests=pass
   # nextest does not run doc tests. The same features as the run above let both share one build.
   run cargo test --workspace --doc --all-features --locked
+  # The Rust tests call the server inside their own process. This one starts the real program. The
+  # same features as above let the builds share their work.
+  run cargo build --workspace --all-features --locked --bin zobrist-server --example operations
+  run python3 -I ops/preview/test_placeholders.py
   run cargo --config net.offline=false update --dry-run
   run cargo deny --locked --all-features check
 fi

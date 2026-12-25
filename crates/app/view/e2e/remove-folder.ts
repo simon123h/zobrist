@@ -1,4 +1,6 @@
-import { rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * WebKit's helper processes can still write to the profile for a moment after the app has exited.
@@ -16,4 +18,10 @@ export function removeFolder(path: string) {
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
     }
   }
+}
+
+/** A new folder for one test. `using` removes it once the test ends. */
+export function temporaryFolder(): Disposable & { path: string } {
+  const path = mkdtempSync(join(tmpdir(), "zobrist-"));
+  return { path, [Symbol.dispose]: () => removeFolder(path) };
 }

@@ -6,6 +6,7 @@ import {
   chooseBoardTool,
   clickSquare,
   expectBoard,
+  expectMove,
   fromMiddleOfBoard,
   play,
   reload,
@@ -16,10 +17,12 @@ import { documentTab } from "./library";
 import { nativeKey } from "./native-key";
 import { nativeClick, nativePointer } from "./native-pointer";
 import {
+  boardAction,
   boardMenus,
   boardMenuTitles,
   choose,
   expectTiles,
+  handleOf,
   inWindow,
   listed,
   menu,
@@ -38,7 +41,9 @@ const screenshots = fileURLToPath(
 
 const additions = () =>
   menu()
-    .$$('button[aria-checked="false"], button[aria-label="Add database"]')
+    .$$(
+      'button[aria-checked="false"]:not([aria-label="Fold variations"]), button[aria-label="Add database"]',
+    )
     .map((button) => button.getText());
 
 const entry = (name: string) => browser.$("nav").$(`aria/${name}`);
@@ -53,6 +58,7 @@ const minimums: Record<string, { width: number; height: number }> = {
   Board: { width: 230, height: 270 },
   Notation: { width: 230, height: 170 },
   Engine: { width: 270, height: 124 },
+  "Evaluation graph": { width: 270, height: 136 },
   Comments: { width: 230, height: 120 },
   Database: { width: 270, height: 150 },
   "Endgame tablebase": { width: 210, height: 110 },
@@ -163,6 +169,15 @@ const square = () => rectangleOf('main section[aria-label="Board"] cg-board');
 const closeControl = (name: string) => tile(name).$(`aria/Close ${name}`);
 const opacity = async (name: string) =>
   Number((await closeControl(name).getCSSProperty("opacity")).value);
+/** How much the dots of the handle show. */
+const dots = async (name: string) =>
+  Number(
+    await inWindow<string>(
+      browser,
+      `return getComputedStyle(document.querySelector(arguments[0]).parentElement, "::before").opacity;`,
+      handleOf(name),
+    ),
+  );
 
 // The tile area of a window of 1280 by 800 pixels starts at 208, 80 and is 1072 by 720 pixels.
 const wholeArea = { x: 208, y: 80, width: 1072, height: 720 };
@@ -193,7 +208,7 @@ describe("keyboard focus in a split", () => {
     await pick("File", path);
     const list = browser.$("main[data-document]");
     const filter = list.$("aria/Search games");
-    await list.$("aria/Open game 1").click();
+    await nativeClick(browser, list.$("aria/Preview game 1"), "double");
     await choose("Layout", "Save as default layout");
     await choose("View", "Comments");
     await tile("Notation").$("button=e4").click();
@@ -228,7 +243,7 @@ describe("keyboard focus in a split", () => {
 
     const comment = tile("Comments").$("aria/Comment");
     await comment.click();
-    await nativeClick(browser, list.$("aria/Open game 2"), "middle");
+    await nativeClick(browser, list.$("aria/Preview game 2"), "middle");
     await expect(header.$$("[data-board-tab]")).toBeElementsArrayOfSize(2);
     await expect(tabFromRight(2)).toHaveAttribute("aria-selected", "true");
     await expect(comment).toBeFocused();
@@ -241,7 +256,7 @@ describe("keyboard focus in a split", () => {
        }
        row.dispatchEvent(new PointerEvent("pointerup", options));
        row.dispatchEvent(new MouseEvent("click", options));`,
-      await list.$("aria/Open game 2").getElement(),
+      await list.$("aria/Preview game 2").getElement(),
     );
     await expect(comment).toBeFocused();
     await expect(tabFromRight(2)).toHaveAttribute("aria-selected", "true");
@@ -305,7 +320,11 @@ describe("the Compare layout", () => {
     };
     await expectTiles(resized);
     await expect(gap).toHaveAttribute("aria-valuenow", "452");
+    // The new board starts with the same tiles, so only its tab tells when it is there.
+    const boards = browser.$$("header [data-board-tab]");
+    const before = await boards.length;
     await browser.$("header").$("aria/New board").click();
+    await expect(boards).toBeElementsArrayOfSize(before + 1);
     await expectTiles(resized);
     await choose("Layout", "Compare below board");
     await expectTiles(original);
@@ -332,7 +351,7 @@ describe("a board tab as tiles", () => {
   it("starts with the board at the left using 46 percent of the width and notation at the right", async () => {
     await expectTiles(boardAndNotation);
     await expect(tile("Board").$("cg-board")).toExist();
-    await expect(tile("Notation").$("aria/Save")).toBeDisplayed();
+    await expect(boardAction("Save")).toBeDisplayed();
     await expect(
       browser.$('main [aria-label="Engine analysis"]'),
     ).not.toExist();
@@ -427,8 +446,12 @@ describe("a board tab as tiles", () => {
 
     await expectFilledBy(10);
     await title("View").click();
-    expect(await additions()).toEqual(["Comments", "Add database"]);
-    await expect(menu().$$("button:disabled")).toBeElementsArrayOfSize(2);
+    expect(await additions()).toEqual([
+      "Evaluation graph",
+      "Comments",
+      "Add database",
+    ]);
+    await expect(menu().$$("button:disabled")).toBeElementsArrayOfSize(4);
     await expect(menu().$("aria/Comments")).toBeDisabled();
     await expect(menu().$("aria/Add database")).toBeDisabled();
     await title("View").click();
@@ -461,25 +484,63 @@ describe("a board tab as tiles", () => {
     await expect(menu()).not.toExist();
   });
 
-  it("shows the close control of the tile under the pointer and closes that tile", async () => {
+  it("shows the handle of the tile under the pointer, opens its buttons there and closes that tile", async () => {
     await hover("Board");
-    await browser.waitUntil(async () => (await opacity("Board")) === 1, {
-      timeoutMsg: "The close control of the board does not show",
+    await browser.waitUntil(async () => (await dots("Board")) === 1, {
+      timeoutMsg: "The handle of the board does not show",
     });
-    expect(await opacity("Endgame tablebase")).toBe(0);
+    expect(await opacity("Board")).toBe(0);
+    expect(await dots("Endgame tablebase")).toBe(0);
 
-    await hover("Endgame tablebase");
+    await point(handleOf("Endgame tablebase"), 0);
     await browser.waitUntil(
       async () => (await opacity("Endgame tablebase")) === 1,
       {
         timeoutMsg: "The close control of the tablebase does not show",
       },
     );
+    await browser.waitUntil(
+      async () => (await dots("Endgame tablebase")) === 0,
+      { timeoutMsg: "The dots show through the open buttons" },
+    );
     await closeControl("Endgame tablebase").click();
 
     await expect(tile("Endgame tablebase")).not.toExist();
     await expectFilledBy(9);
     expect(await layer()).toEqual(wholeArea);
+  });
+
+  it("opens the buttons on the first tap of a finger and does nothing else", async () => {
+    // The driver has no finger. The pointer 1 exists, so the handle can capture it.
+    const tap = (selector: string) =>
+      browser.execute(
+        `const target = document.querySelector(arguments[0]);
+        const finger = { bubbles: true, isPrimary: true, pointerId: 1, pointerType: "touch" };
+        target.dispatchEvent(new PointerEvent("pointerdown", finger));
+        target.dispatchEvent(new PointerEvent("pointerup", finger));
+        target.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));`,
+        selector,
+      );
+    await hover("Board");
+    const engine = handleOf("Engine");
+    await tap(engine);
+    await browser.waitUntil(async () => (await opacity("Engine")) === 1, {
+      timeoutMsg: "The buttons of the engine do not show",
+    });
+    await expect(browser.$('[role="menu"]')).not.toExist();
+
+    await tap('main section[aria-label="Notation"]');
+    await browser.waitUntil(async () => (await opacity("Engine")) === 0, {
+      timeoutMsg: "The buttons of the engine stay",
+    });
+
+    await tap(engine);
+    await tap(engine);
+    await expect(browser.$('[role="menu"][aria-label="Tile"]')).toBeDisplayed();
+    nativeKey("escape");
+    await expect(browser.$('[role="menu"]')).not.toExist();
+    await tap('main section[aria-label="Notation"]');
+    await expectFilledBy(9);
   });
 
   it("keeps every tile at its minimum size in a small window and scrolls", async () => {
@@ -642,6 +703,7 @@ describe("a board tab as tiles", () => {
       "Board",
       "Notation",
       "Engine",
+      "Evaluation graph",
       "Comments",
       "Endgame tablebase",
       "Add database",
@@ -675,7 +737,7 @@ describe("a board tab as tiles", () => {
   });
 });
 
-const board = () => browser.$("main cg-board");
+const board = () => browser.$("main[data-game] cg-board");
 // The board works out the square under the pointer once per frame, so the pointer rests
 // before the button goes up.
 const oneFrame = 100;
@@ -701,8 +763,8 @@ async function dragPiece(from: string, to: string) {
 const marked = (mark: "last-move" | "selected" | "move-dest") =>
   inWindow<string[]>(
     browser,
-    `const board = document.querySelector("main cg-board").getBoundingClientRect();
-    return [...document.querySelectorAll("main cg-board square." + arguments[0])]
+    `const board = document.querySelector("main[data-game] cg-board").getBoundingClientRect();
+    return [...document.querySelectorAll("main[data-game] cg-board square." + arguments[0])]
       .map((mark) => mark.getBoundingClientRect())
       .filter(({ width }) => width > 0)
       .map(({ x, y }) => {
@@ -718,13 +780,18 @@ const marked = (mark: "last-move" | "selected" | "move-dest") =>
  * click is tried until the board shows where the piece may go.
  */
 async function select(square: string, targets: string[]) {
+  const chosen = async () =>
+    isDeepStrictEqual(await marked("move-dest"), targets);
   await browser.waitUntil(
     async () => {
-      if ((await marked("selected")).length === 0) await clickSquare(square);
-      return isDeepStrictEqual(await marked("move-dest"), targets);
+      if (await chosen()) return true;
+      await clickSquare(square);
+      // A second click gives the square back, so the marks of this one get time to show.
+      return browser
+        .waitUntil(chosen, { timeout: 1000, interval: 20 })
+        .catch(() => false);
     },
     {
-      interval: 100,
       timeoutMsg: `The board does not show ${targets.join()} for ${square}`,
     },
   );
@@ -749,7 +816,7 @@ const noteBoardFrames = () =>
     window.boardFrames = [];
     window.boardAtGlideStart = undefined;
     const note = () => {
-      const board = document.querySelector("main cg-board");
+      const board = document.querySelector("main[data-game] cg-board");
       if (!board || !window.boardFrames) return;
       const place = () => {
         const { y, width, height } = board.getBoundingClientRect();
@@ -864,6 +931,7 @@ describe("the board in its tile", () => {
       "Opening repertoire",
       "My games",
       "Tactics",
+      "Feedback",
       "Assistant",
       "User",
       "Settings",
@@ -873,6 +941,7 @@ describe("the board in its tile", () => {
     expect(await listed()).toEqual(viewEntries);
     expect(await additions()).toEqual([
       "Engine",
+      "Evaluation graph",
       "Comments",
       "Endgame tablebase",
       "Add database",
@@ -882,6 +951,7 @@ describe("the board in its tile", () => {
     await title("View").click();
     expect(await additions()).toEqual([
       "Engine",
+      "Evaluation graph",
       "Endgame tablebase",
       "Add database",
     ]);
@@ -904,14 +974,14 @@ describe("the board in its tile", () => {
       browser.$('main [aria-label="Analysis layout"]'),
     ).not.toExist();
     await expectBoard(startPositionWithWhiteAtBottom);
-    expect(await rectangleOf("main cg-board")).toEqual({
+    expect(await rectangleOf("main[data-game] cg-board")).toEqual({
       x: 85,
       y: 192,
       width: 496,
       height: 496,
     });
     await expect(tile("Board").$("cg-board")).toExist();
-    await expect(tile("Notation").$("aria/Save")).toBeDisplayed();
+    await expect(boardAction("Save")).toBeDisplayed();
     await expect(browser.$("main aside")).not.toExist();
   });
 
@@ -919,7 +989,11 @@ describe("the board in its tile", () => {
     await dragPiece("e2", "e4");
 
     await expectBoard(afterE4);
-    expect(await marked("last-move")).toEqual(["e2", "e4"]);
+    // The pawn stands over e4 before the drop too, and the marks come with the next frame.
+    await browser.waitUntil(
+      async () => isDeepStrictEqual(await marked("last-move"), ["e2", "e4"]),
+      { timeoutMsg: "Expected the marks of the last move on e2 and e4" },
+    );
     await expect(tile("Board").$("square.last-move")).toExist();
     // The board draws a move at once. A key walks the game only from the answer of Rust,
     // which also marks the tab.
@@ -953,7 +1027,7 @@ describe("the board in its tile", () => {
       Board: { x: 54, y: 86, width: 458, height: 708 },
       Notation: { x: 518, y: 86, width: 756, height: 708 },
     });
-    await expectRectangle("main cg-board", {
+    await expectRectangle("main[data-game] cg-board", {
       x: 83,
       y: 240,
       width: 400,
@@ -971,7 +1045,7 @@ describe("the board in its tile", () => {
     });
     // The tile leaves 302 by 652 pixels inside its margins of 28. The board takes 296 of
     // them, which is 8 times 37, and stands in the middle of the tile at 233, 440.
-    await expectRectangle("main cg-board", {
+    await expectRectangle("main[data-game] cg-board", {
       x: 85,
       y: 292,
       width: 296,
@@ -1027,7 +1101,7 @@ describe("the board in its tile", () => {
       tile("Board").$('nav[aria-label="Move navigation"] > button:first-child'),
     ).toHaveAttribute("aria-label", "Turn the board");
 
-    await hover("Board");
+    await point(handleOf("Board"), 0);
 
     await browser.waitUntil(
       async () => (await shows(closeControl("Board"))) === 1,
@@ -1043,7 +1117,7 @@ describe("the board in its tile", () => {
     expect(flip.x + flip.width).toBeLessThanOrEqual(bottom.x + bottom.width);
     expect(
       await rectangleOf(`${boardTile} button[aria-label="Close Board"]`),
-    ).toEqual({ x: 384, y: 94, width: 20, height: 20 });
+    ).toEqual({ x: 280, y: 86, width: 26, height: 26 });
     await browser.saveScreenshot(`${screenshots}/tiles-board.png`);
 
     await turn.click();
@@ -1148,6 +1222,8 @@ describe("the board in its tile", () => {
     await expect(browser.$("dialog:modal")).not.toExist();
     await select("a5", ["a4"]);
     await clickSquare("a4");
+    // The tests after this one step back from this move.
+    await expectMove(browser, "a4");
 
     await expect(browser.$('main [role="alert"]')).not.toExist();
     await expectTiles(withEngine);
@@ -1164,7 +1240,7 @@ describe("the board in its tile", () => {
   });
 
   it("keeps the game while the tile Board is closed, and the keys still walk it", async () => {
-    await hover("Board");
+    await point(handleOf("Board"), 0);
     await browser.waitUntil(
       async () => (await shows(closeControl("Board"))) === 1,
       { timeoutMsg: "The close control of the board does not show" },
@@ -1186,7 +1262,7 @@ describe("the board in its tile", () => {
     await expect(tile("Board").$("cg-board")).toExist();
     await expectBoard(afterPromotion);
     // The board measures itself while its tile fades in, and it has the size of the tile.
-    await expectRectangle("main cg-board", {
+    await expectRectangle("main[data-game] cg-board", {
       x: 82,
       y: 240,
       width: 400,
@@ -1225,6 +1301,7 @@ describe("the board in its tile", () => {
     await title("View").click();
     expect(await additions()).toEqual([
       "Board",
+      "Evaluation graph",
       "Comments",
       "Endgame tablebase",
       "Add database",
@@ -1238,7 +1315,7 @@ describe("the board in its tile", () => {
     });
     await expectBoard(afterPromotionWithBlackAtBottom);
     expect(await boardMenuTitles()).toEqual(boardMenus);
-    expect(await rectangleOf("main cg-board")).toEqual({
+    expect(await rectangleOf("main[data-game] cg-board")).toEqual({
       x: 85,
       y: 126,
       width: 496,

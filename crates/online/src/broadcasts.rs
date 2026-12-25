@@ -148,6 +148,7 @@ fn parse_games(bytes: &[u8]) -> Result<Vec<Game>, FetchError> {
             game,
             problem: None,
             range: Some(range),
+            ..
         } = entry
         else {
             return;

@@ -23,11 +23,11 @@ text: string,
  */
 index?: number, } | { "type": "SetMoveTimes", 
 /**
- * Remaining clock time, or blank to clear it.
+ * Remaining clock time as `H:MM:SS` or `M:SS`, or blank to clear it.
  */
 clock: string, 
 /**
- * Time spent on this move, or blank to clear it.
+ * Time spent on this move in the same form, or blank to clear it.
  */
 elapsed: string, } | { "type": "SetMoveSymbol", 
 /**

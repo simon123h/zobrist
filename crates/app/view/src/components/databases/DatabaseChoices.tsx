@@ -1,12 +1,5 @@
 import { type ReactNode, type RefObject, useId, useRef } from "react";
-import type { DatabaseEntry } from "../../generated/DatabaseEntry";
 import styles from "./Comparison.module.css";
-import {
-  explorerAt,
-  explorerKey,
-  explorerSources,
-  type positionSearch,
-} from "./positionSearch";
 
 const { dropdown } = styles;
 
@@ -67,55 +60,5 @@ export function Choices({
         {children}
       </fieldset>
     </>
-  );
-}
-
-export function ReferenceSelect({
-  entries,
-  value,
-  view,
-}: {
-  entries: DatabaseEntry[];
-  value: string;
-  view: ReturnType<typeof positionSearch>;
-}) {
-  const online = explorerAt(value);
-  return (
-    <select
-      aria-label="Reference database"
-      value={value}
-      title={online ? "Look up this board's position on Lichess" : value}
-      onChange={(event) => {
-        const key = event.target.value;
-        const source = explorerAt(key);
-        if (source) view.setExplorer(source);
-        else view.select(key);
-      }}
-    >
-      {!value && (
-        <option value="" disabled>
-          Choose database
-        </option>
-      )}
-      {entries.map(({ path, name }) => (
-        <option key={path} value={path} title={path}>
-          {entries.some(
-            (other) => other.name === name && other.path !== path,
-          ) ||
-          explorerSources.some(
-            (source) => name.replace(/\.zobrist$/i, "") === `Lichess ${source}`,
-          )
-            ? path
-            : name}
-        </option>
-      ))}
-      <optgroup label="Send this position to Lichess">
-        {explorerSources.map((source) => (
-          <option key={source} value={explorerKey(source)}>
-            Lichess {source}
-          </option>
-        ))}
-      </optgroup>
-    </select>
   );
 }

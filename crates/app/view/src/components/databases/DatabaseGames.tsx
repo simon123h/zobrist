@@ -1,23 +1,37 @@
 import {
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Columns3,
   ListFilter,
   PanelRight,
+  Swords,
   X,
 } from "lucide-react";
 import {
-  type CSSProperties,
   type ReactNode,
+  type RefObject,
+  use,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { Answered } from "../../component";
+import { AnalyseGames } from "../../controls/AnalyseGames";
 import files from "../../controls/CollectionPage.module.css";
+import styles from "../../controls/DocumentPage.module.css";
 import {
-  basicColumns,
+  GameActions,
+  runGameAction,
+  useBoardEntries,
+} from "../../controls/GameActions";
+import {
+  ColumnChooser,
+  columnRoom,
+  useGameColumns,
+} from "../../controls/GameColumns";
+import { GamePreview } from "../../controls/GamePreview";
+import {
+  copyRows,
   type GameAction,
   type GameColumn,
   GameRows,
@@ -25,50 +39,35 @@ import {
   gameEntries,
   gamesFor,
 } from "../../controls/GameRows";
-import { Menu, type MenuPoint } from "../../controls/Menu";
+import { firstPage, noFilters } from "../../controls/gameQuery";
+import type { MenuGroup } from "../../controls/Menu";
+import { PrintGames } from "../../controls/PrintGames";
 import type { CollectionCard } from "../../generated/CollectionCard";
 import type { DatabaseGameColumn } from "../../generated/DatabaseGameColumn";
 import type { DatabaseGameQuery } from "../../generated/DatabaseGameQuery";
-import { ask, errorText } from "../../ipc";
-import { AnalyseGames } from "./AnalyseGames";
-import styles from "./DatabaseGames.module.css";
+import type { OpeningLine } from "../../generated/OpeningLine";
+import type { Side } from "../../generated/Side";
+import { errorText } from "../../ipc";
 import { DatabaseNames, firstNames } from "./DatabaseNames";
-import {
-  activeFilters,
-  FilterBar,
-  FilterGames,
-  noFilters,
-} from "./FilterGames";
-import { GamePreview } from "./GamePreview";
+import { activeFilters, FilterBar, FilterGames } from "./FilterGames";
 import { type GamePage, useGamePage, useNamePage } from "./gamePage";
-import { PrintGames } from "./PrintGames";
+import { isRepertoire, isRepertoireForBoth } from "./Library";
+import { type Prepared, PreparePlayer, withoutNames } from "./PreparePlayer";
+import { useRepertoireColors } from "./repertoireColors";
 
 const { table: stylesTable, tableWidth } = styles;
 const { bar, trigger, badge, divider, message, pages, views, find } = styles;
 const { sort, detail } = styles;
-const { numberColumn, resultColumn, dateColumn, refusal } = files;
+const { numberColumn, refusal } = files;
 const { list: listTable } = files;
 
-const columns: readonly {
-  key: GameColumn;
-  title: string;
-  width?: string | undefined;
-  sort?: DatabaseGameColumn;
-}[] = [
-  { key: "white", title: "White", sort: "White" },
-  { key: "black", title: "Black", sort: "Black" },
-  { key: "result", title: "Result", sort: "Result", width: resultColumn },
-  { key: "date", title: "Date", sort: "Date", width: dateColumn },
-  { key: "event", title: "Event", sort: "Event" },
-  { key: "eco", title: "ECO", width: detail },
-  { key: "whiteElo", title: "White Elo", width: detail },
-  { key: "blackElo", title: "Black Elo", width: detail },
-];
-export const firstPage: DatabaseGameQuery = {
-  ...noFilters,
-  sort: "Number",
-  descending: false,
-  page: 1,
+/** The columns that Rust can sort by. */
+const sortedColumns: Partial<Record<GameColumn, DatabaseGameColumn>> = {
+  white: "White",
+  black: "Black",
+  result: "Result",
+  date: "Date",
+  event: "Event",
 };
 export const pageSize = 100;
 
@@ -77,7 +76,6 @@ const viewNames = ["Games", "Players", "Tournaments"] as const;
 const numberHeading = {
   key: "number",
   title: "#",
-  sort: "Number",
   width: numberColumn,
 } as const;
 
@@ -95,13 +93,18 @@ type Props = {
   /** Announces a new collection that Rust has saved and registered. */
   created: (path: string) => void;
   openDatabase: (path: string, title: string) => void;
+  /** Goes through the moves of these games of a repertoire. */
+  train: (games: number[]) => void;
   open: (
     number: number,
     query: DatabaseGameQuery,
     position: number,
-    total: number,
+    /** Counted when the game opens if it is not known. */
+    total: number | undefined,
     background?: boolean,
   ) => void;
+  /** Puts these moves on a new board with this side at the bottom. */
+  openLine: (line: OpeningLine, bottomSide: Side) => void;
 };
 
 /** The bar of a database. It holds only the heading until the games can be listed. */
@@ -113,37 +116,43 @@ export function DatabaseBar({ children }: { children: ReactNode }) {
   );
 }
 
+/** Gives the focus back to the button that opened a window. */
+function useReturnedFocus(
+  open: boolean,
+  button: RefObject<HTMLButtonElement | null>,
+) {
+  useEffect(() => {
+    if (!open) return;
+    const opener = button.current;
+    // Nothing behind the window takes the focus before it is gone.
+    return () => opener?.focus();
+  }, [open, button]);
+}
+
 export function DatabaseGames({
   selectBeforeOpen = false,
   heading,
   children,
   path,
   open,
+  openLine,
   card,
   saveCard,
   busy,
   created,
   openDatabase,
+  train,
   refresh = 0,
 }: Props) {
   const [filtering, setFiltering] = useState(false);
   const filterButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!filtering) return;
-    const opener = filterButton.current;
-    // Nothing behind the window takes the focus before it is gone.
-    return () => opener?.focus();
-  }, [filtering]);
-  const [actionMenu, setActionMenu] = useState<MenuPoint>();
-  const actionButton = useRef<HTMLButtonElement>(null);
-  const [shown, setShown] = useState(basicColumns);
-  const visible = columns.filter(({ key }) => shown.includes(key));
-  const [columnMenu, setColumnMenu] = useState<MenuPoint>();
-  const chooser = useRef<HTMLButtonElement>(null);
-  function below(element: Element): MenuPoint {
-    const { left, bottom } = element.getBoundingClientRect();
-    return { x: left, y: bottom };
-  }
+  useReturnedFocus(filtering, filterButton);
+  const [preparing, setPreparing] = useState(false);
+  const [prepared, prepare] = useState<Prepared>();
+  const prepareButton = useRef<HTMLButtonElement>(null);
+  useReturnedFocus(preparing, prepareButton);
+  const columns = useGameColumns();
+  const { visible } = columns;
   const [picked, setPicked] = useState<{
     page: GamePage;
     selection: GameSelection;
@@ -182,28 +191,48 @@ export function DatabaseGames({
     const timer = window.setTimeout(() => setDone(""), 1800);
     return () => window.clearTimeout(timer);
   }, [done]);
-  async function copyPgn(numbers: number[]) {
-    const contents = ask({
-      type: "UseDatabaseGames",
-      path,
-      numbers,
-      action: { type: "Copy" },
-    }).then(({ text }) => {
-      if (text === null) throw new Error("There is no PGN to copy.");
-      return new Blob([text], { type: "text/plain" });
+  const bothColors = isRepertoireForBoth(card);
+  const colors = useRepertoireColors(path, bothColors, refresh, setFailure);
+  const chosenWith = (number: number) =>
+    page ? gamesFor(page.rows, selection, number).map((row) => row.number) : [];
+  const answered = use(Answered);
+  const lineEntries = (number: number) => {
+    if (!isRepertoire(card) || !answered("TrainRepertoire")) return [];
+    const numbers = chosenWith(number);
+    return [
+      {
+        name: numbers.length > 1 ? "Train selected lines" : "Train this line",
+        disabled: updating,
+        run: () => train(numbers),
+      },
+    ];
+  };
+  const colorEntries =
+    colors &&
+    ((number: number): MenuGroup => {
+      const numbers = chosenWith(number);
+      return {
+        group: "Train as",
+        entries: colors.choices.map(({ side, name }) => ({
+          name,
+          checked: numbers.every((number) => colors.sideOf(number) === side),
+          disabled: updating,
+          run: () => colors.choose(numbers, side),
+        })),
+      };
     });
-    // Start the write during the click, even when the PGN is still pending.
-    async function write() {
-      await navigator.clipboard.write([
-        new ClipboardItem({ "text/plain": contents }),
-      ]);
+  const boardEntries = useBoardEntries(async (work) => {
+    setFailure("");
+    try {
+      setDone(await work());
+    } catch (error) {
+      setFailure(errorText(error));
     }
-    // A denied write may never read the contents. Observe both failures.
-    const [data, clipboard] = await Promise.allSettled([contents, write()]);
-    if (data.status === "rejected") throw data.reason;
-    if (clipboard.status === "rejected")
-      throw new Error("Could not copy PGN to the clipboard.");
-  }
+  });
+  const boards = (number: number) =>
+    page && !updating && gamesFor(page.rows, selection, number).length === 1
+      ? boardEntries({ path, number })
+      : [];
   async function act(number: number, action: GameAction) {
     if (!page || updating) return;
     const numbers = gamesFor(page.rows, selection, number).map(
@@ -213,48 +242,26 @@ export function DatabaseGames({
       setAnalysing(numbers);
       return;
     }
-    const games = numbers.length === 1 ? "1 game" : `${numbers.length} games`;
     setFailure("");
     if (action === "Print") {
       setPrinted(numbers);
       return;
     }
     try {
-      if (action === "Copy") {
-        await copyPgn(numbers);
-        setDone(`Copied ${games}`);
-        return;
-      }
-      const { path: destination } =
-        action === "Export"
-          ? await ask({ type: "PickPgnPath", choice: "New", folder: null })
-          : await ask({ type: "PickNewDatabasePath" });
-      if (!destination) return;
-      await ask({
-        type: "UseDatabaseGames",
-        path,
-        numbers,
-        action: { type: action, destination },
-      });
-      if (action === "Train") {
-        created(destination);
-        setDone(`Created a training collection with ${games}`);
-      } else setDone(`Exported ${games}`);
+      setDone((await runGameAction({ path, numbers }, action, created)) ?? "");
     } catch (error) {
       setFailure(errorText(error));
     }
   }
   async function copy(number: number) {
     if (!page || updating) return;
-    const rows = gamesFor(page.rows, selection, number);
-    const text = rows
-      .map((row) =>
-        [row.number, ...visible.map(({ key }) => row[key] ?? "–")].join("\t"),
-      )
-      .join("\n");
     try {
-      await navigator.clipboard.writeText(text);
-      setDone(rows.length === 1 ? "Copied row" : `Copied ${rows.length} rows`);
+      setDone(
+        await copyRows(
+          gamesFor(page.rows, selection, number),
+          visible.map(({ key }) => key),
+        ),
+      );
     } catch (error) {
       setFailure(errorText(error));
     }
@@ -316,12 +323,16 @@ export function DatabaseGames({
     gamesButton.current?.focus();
   }
 
-  const selectedEntries = (current: number) =>
-    gameEntries({
+  const selectedEntries = (current: number) => [
+    ...gameEntries({
       selected: true,
+      answered,
+      boards: [...lineEntries(current), ...boards(current)],
       act: (action) => void act(current, action),
       copy: () => void copy(current),
-    });
+    }),
+    ...(colorEntries ? [colorEntries(current)] : []),
+  ];
 
   return (
     <>
@@ -374,6 +385,23 @@ export function DatabaseGames({
             <X aria-hidden="true" />
           </button>
         )}
+        <button
+          type="button"
+          ref={prepareButton}
+          className={trigger}
+          aria-haspopup="dialog"
+          aria-expanded={preparing}
+          title="Prepare against a player"
+          onClick={() => {
+            const [player, ...others] = query.extra.players;
+            if (player && others.length === 0 && player !== prepared?.player)
+              prepare({ player, side: "black" });
+            setPreparing(true);
+          }}
+        >
+          <Swords aria-hidden="true" />
+          Prepare
+        </button>
         {nameQuery ? (
           <input
             key={view}
@@ -387,31 +415,11 @@ export function DatabaseGames({
             }
           />
         ) : (
-          <button
-            type="button"
-            ref={actionButton}
-            className={trigger}
-            aria-haspopup="menu"
-            aria-expanded={!!actionMenu}
-            disabled={updating || !selection?.current}
-            title="Actions for the selected games"
-            onClick={(event) => setActionMenu(below(event.currentTarget))}
-          >
-            Actions
-            <ChevronDown aria-hidden="true" />
-          </button>
-        )}
-        {actionMenu && (
-          <Menu
-            name="Actions"
-            placement={{ point: actionMenu }}
+          <GameActions
             entries={
               selection?.current ? selectedEntries(selection.current) : []
             }
-            onClose={(reason) => {
-              setActionMenu(undefined);
-              if (reason === "dismiss") actionButton.current?.focus();
-            }}
+            disabled={updating || !selection?.current}
           />
         )}
         <span role="status">
@@ -453,53 +461,7 @@ export function DatabaseGames({
         )}
         {!nameQuery && (
           <>
-            <button
-              type="button"
-              ref={chooser}
-              className={trigger}
-              aria-label="Choose game columns"
-              title="Choose game columns"
-              aria-haspopup="menu"
-              aria-expanded={!!columnMenu}
-              onClick={(event) => setColumnMenu(below(event.currentTarget))}
-            >
-              <Columns3 aria-hidden="true" />
-            </button>
-            {columnMenu && (
-              <Menu
-                name="Game columns"
-                placement={{ point: columnMenu }}
-                entries={[
-                  {
-                    name: "#",
-                    checked: true,
-                    disabled: true,
-                    run: () => undefined,
-                  },
-                  ...columns.map(({ key, title }) => {
-                    const checked = shown.includes(key);
-                    return {
-                      name: title,
-                      checked,
-                      disabled: false,
-                      staysOpen: true,
-                      run: () =>
-                        setShown(
-                          checked
-                            ? shown.filter((other) => other !== key)
-                            : [...shown, key],
-                        ),
-                    };
-                  }),
-                ]}
-                onClose={(reason) => {
-                  setColumnMenu(undefined);
-                  // The heading under the cursor may be hidden by now.
-                  if (reason === "dismiss")
-                    chooser.current?.focus({ preventScroll: true });
-                }}
-              />
-            )}
+            <ColumnChooser columns={columns} />
             <button
               type="button"
               className={trigger}
@@ -562,6 +524,34 @@ export function DatabaseGames({
           onClose={() => setFiltering(false)}
         />
       )}
+      {preparing && (
+        <PreparePlayer
+          path={path}
+          query={query}
+          refresh={refresh}
+          prepared={prepared}
+          prepare={prepare}
+          showGames={(player, side) => {
+            const games = withoutNames(query);
+            const chosen =
+              side === "white"
+                ? { white_player: player }
+                : { black_player: player };
+            filter({ ...games, extra: { ...games.extra, ...chosen } });
+            setView("Games");
+            setPreparing(false);
+          }}
+          openGame={(number) => {
+            setPreparing(false);
+            open(number, firstPage, number, undefined);
+          }}
+          openLine={(line, bottomSide) => {
+            setPreparing(false);
+            openLine(line, bottomSide);
+          }}
+          onClose={() => setPreparing(false)}
+        />
+      )}
       {nameQuery ? (
         <DatabaseNames
           key={view}
@@ -597,27 +587,16 @@ export function DatabaseGames({
             <div className={stylesTable}>
               <table
                 className={listTable}
-                aria-label="Collection games"
+                aria-label="Database games"
                 aria-busy={updating}
-                style={
-                  {
-                    "--column-change": `${(shown.length - basicColumns.length) * 6}rem`,
-                  } as CSSProperties
-                }
+                style={columnRoom(visible.length + (colors ? 1 : 0))}
               >
-                <thead
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    if (event.clientX)
-                      setColumnMenu({ x: event.clientX, y: event.clientY });
-                    else if (event.target instanceof Element)
-                      setColumnMenu(below(event.target));
-                  }}
-                >
+                <thead onContextMenu={columns.openMenu}>
                   <tr>
                     {[numberHeading, ...visible].map((shownColumn) => {
-                      const { key, title, width, sort: column } = shownColumn;
+                      const { key, title, width } = shownColumn;
+                      const column =
+                        key === "number" ? "Number" : sortedColumns[key];
                       if (!column)
                         return (
                           <th key={key} scope="col" className={width}>
@@ -662,11 +641,17 @@ export function DatabaseGames({
                         </th>
                       );
                     })}
+                    {colors && (
+                      <th scope="col" className={detail}>
+                        Train as
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <GameRows
                   selectBeforeOpen={selectBeforeOpen}
                   columns={visible.map(({ key }) => key)}
+                  lastColumn={colors?.nameOf}
                   inactive={updating}
                   browse={
                     page
@@ -676,6 +661,11 @@ export function DatabaseGames({
                             setPicked({ page, selection: next }),
                           copy,
                           act,
+                          boards: (number) => [
+                            ...lineEntries(number),
+                            ...boards(number),
+                          ],
+                          group: colorEntries,
                           showPreview: () => hidePreview(false),
                         }
                       : undefined

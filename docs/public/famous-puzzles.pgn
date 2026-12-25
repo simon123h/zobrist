@@ -1,0 +1,54 @@
+[Event "Casual game"]
+[Site "Paris Opera"]
+[Date "1858.??.??"]
+[White "Morphy, Paul"]
+[Black "Duke Karl / Count Isouard"]
+[Result "1-0"]
+[FEN "4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 0 16"]
+[SetUp "1"]
+
+{White mates in two moves.} 16. Qb8+ Nxb8 17. Rd8# 1-0
+
+[Event "Casual game"]
+[Site "Vienna"]
+[Date "1910.??.??"]
+[White "Reti, Richard"]
+[Black "Tartakower, Savielly"]
+[Result "1-0"]
+[FEN "rnb1kb1r/pp3ppp/2p5/4q3/4n3/3Q4/PPPB1PPP/2KR1BNR w kq - 0 9"]
+[SetUp "1"]
+
+{White mates in three moves.} 9. Qd8+ Kxd8 10. Bg5+ Kc7 11. Bd8# 1-0
+
+[Event "Casual game"]
+[Site "London"]
+[Date "1851.06.21"]
+[White "Anderssen, Adolf"]
+[Black "Kieseritzky, Lionel"]
+[Result "1-0"]
+[FEN "r1b1k1nr/p2p1ppp/n2B4/1p1NPN1P/6P1/3P1Q2/P1P1K3/q5b1 w kq - 2 21"]
+[SetUp "1"]
+
+{White mates in three moves.} 21. Nxg7+ Kd8 22. Qf6+ Nxf6 23. Be7# 1-0
+
+[Event "Lodz"]
+[Site "Lodz"]
+[Date "1907.??.??"]
+[White "Rotlewi, Georg"]
+[Black "Rubinstein, Akiba"]
+[Result "0-1"]
+[FEN "3r2k1/1b3ppp/pb2p3/1p2P3/1P2BPnP/P1r5/1B2Q2P/R4R1K b - - 0 23"]
+[SetUp "1"]
+
+{Black wins with three strong moves.} 23... Rd2 24. Qxd2 Bxe4+ 25. Qg2 Rh3 0-1
+
+[Event "Casual game"]
+[Site "Berlin"]
+[Date "1852.??.??"]
+[White "Anderssen, Adolf"]
+[Black "Dufresne, Jean"]
+[Result "1-0"]
+[FEN "1r2k1r1/pbppnp1p/1b3P2/8/Q7/B1PB1q2/P4PPP/3R2K1 w - - 0 21"]
+[SetUp "1"]
+
+{White mates in four moves.} 21. Qxd7+ Kxd7 22. Bf5+ Ke8 23. Bd7+ Kf8 24. Bxe7# 1-0

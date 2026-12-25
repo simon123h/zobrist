@@ -1,0 +1,137 @@
+[
+  {
+    "question": "How do I train my repertoire?",
+    "part": "Databases",
+    "screen": "Library",
+    "texts": ["Menu Use as:", "Repertoire for both colours", "[Train …]"],
+    "answer": ["Use as", "Train"]
+  },
+  {
+    "question": "Where do I start a repertoire?",
+    "part": "Window, Home and Settings",
+    "screen": "Page area",
+    "texts": [
+      "In Files, open the menu next to a database. Under Use as, choose White repertoire, Black repertoire or Repertoire for both colours."
+    ],
+    "answer": ["Files", "Use as"]
+  },
+  {
+    "question": "Why does my engine not start?",
+    "part": "Engines",
+    "screen": "Engines page",
+    "texts": [
+      "[Test connection]",
+      "[Add engine…]",
+      "Testing the UCI connection…"
+    ],
+    "answer": ["Engines", "Test connection"]
+  },
+  {
+    "question": "How do I give the engine more memory?",
+    "part": "Engines",
+    "screen": "Engine settings",
+    "texts": ["# Performance", "Memory (Hash, MB) or …"],
+    "answer": ["Hash"]
+  },
+  {
+    "question": "Can I see what my opponent threatens?",
+    "part": "Engines",
+    "screen": "Engine analysis",
+    "texts": ["[Analyse threat (X)]"],
+    "answer": ["Analyse threat"]
+  },
+  {
+    "question": "How do I play against the engine?",
+    "part": "Board",
+    "screen": "Board menus",
+    "texts": ["Menu Training:", "[Play against the engine…]"],
+    "answer": ["Play against the engine"]
+  },
+  {
+    "question": "How do I copy a game to send it to a friend?",
+    "part": "Board",
+    "screen": "Board menus",
+    "texts": ["Menu Edit:", "[Copy PGN]"],
+    "answer": ["Copy PGN"]
+  },
+  {
+    "question": "How do I change the pieces?",
+    "part": "Board",
+    "screen": "Board settings",
+    "texts": ["# Board appearance", "# Piece set"],
+    "answer": ["Board appearance", "Piece set"]
+  },
+  {
+    "question": "Which key adds a comment?",
+    "part": "Window, Home and Settings",
+    "screen": "Keyboard shortcuts",
+    "texts": [
+      "Comment after move · C · Command or Ctrl+A",
+      "Save game, even from a comment · Control or Ctrl+S"
+    ],
+    "answer": ["C"]
+  },
+  {
+    "question": "Is there a dark mode?",
+    "part": "Window, Home and Settings",
+    "screen": "Theme",
+    "texts": ["# Theme", "Dark", "[Customise…]"],
+    "answer": ["Theme", "Dark"]
+  },
+  {
+    "question": "How do I use endgame tablebases without the internet?",
+    "part": "Window, Home and Settings",
+    "screen": "Tablebase settings",
+    "texts": [
+      "Syzygy files on this computer give perfect endgame results without a connection. The tablebase tile and your local engines use them. An engine with a SyzygyPath of its own keeps it."
+    ],
+    "answer": ["Settings", "Endgame tablebases"]
+  },
+  {
+    "question": "How do I keep my arrangement of the tiles?",
+    "part": "Window, Home and Settings",
+    "screen": "Tile layer",
+    "texts": ["[Save as default layout]"],
+    "answer": ["Save as default layout"]
+  },
+  {
+    "question": "How do I back up a database?",
+    "part": "Databases",
+    "screen": "Library",
+    "texts": [
+      "[Save backup…]",
+      "A dated file to keep safe, not listed in Files"
+    ],
+    "answer": ["Save backup"]
+  },
+  {
+    "question": "How do I prepare for an opponent?",
+    "part": "Databases",
+    "screen": "Database games",
+    "texts": ["[Prepare against a player]"],
+    "answer": ["Prepare against a player"]
+  },
+  {
+    "question": "How do I get my games from Chess.com?",
+    "part": "My games",
+    "screen": "My games page",
+    "texts": ["[Import from Chess.com]"],
+    "answer": ["My games", "Import from Chess.com"]
+  },
+  {
+    "question": "How do I practise my own mistakes?",
+    "part": "Tactics",
+    "screen": "Tactics page",
+    "texts": [
+      "This database has no marked mistakes by …. To mark them, open the database, select games, choose “Analyse selected games…” from the menu of a game and turn on “Mark mistakes”."
+    ],
+    "answer": ["Tactics"]
+  },
+  {
+    "question": "How do I print a game?",
+    "part": "Lists and dialogs of several pages",
+    "screen": "Print games",
+    "texts": ["Print…"],
+    "answer": ["Print"]
+  }
+]

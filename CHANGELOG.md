@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/echo8134/zobrist/compare/v0.4.0...v0.5.0) - 2026-12-24
+
+### Added
+
+- find names without typing their accents ([#489](https://github.com/echo8134/zobrist/pull/489))
+- analyse the open game and show its evaluation as a graph ([#512](https://github.com/echo8134/zobrist/pull/512))
+- filter a database by comments, variations and move judgements ([#510](https://github.com/echo8134/zobrist/pull/510))
+- show last moves, arrows and a framed board in the game preview ([#479](https://github.com/echo8134/zobrist/pull/479))
+- filter a database by material ([#517](https://github.com/echo8134/zobrist/pull/517))
+- learn from the mistakes in your own games on the page Tactics ([#513](https://github.com/echo8134/zobrist/pull/513))
+- list the players and tournaments of a database ([#484](https://github.com/echo8134/zobrist/pull/484))
+- analyse a position with Stockfish in the web client ([#515](https://github.com/echo8134/zobrist/pull/515))
+- offer Leela Chess Zero on Macs ([#525](https://github.com/echo8134/zobrist/pull/525))
+- help players start on empty Files and My games pages ([#524](https://github.com/echo8134/zobrist/pull/524))
+- highlight the moves of the opening repertoire on the board ([#514](https://github.com/echo8134/zobrist/pull/514))
+- give every dialog the same look and button order ([#519](https://github.com/echo8134/zobrist/pull/519))
+- use one database as the opening repertoire for both colors ([#506](https://github.com/echo8134/zobrist/pull/506))
+- offer the same engines on Windows and Mac as on Linux ([#516](https://github.com/echo8134/zobrist/pull/516))
+- filter the games of a database in a window ([#481](https://github.com/echo8134/zobrist/pull/481))
+- put the tools of a database in one bar above its games ([#477](https://github.com/echo8134/zobrist/pull/477))
+- show comments and variations in the game preview ([#464](https://github.com/echo8134/zobrist/pull/464))
+
+### Fixed
+
+- keep the analysed games when their database cannot be saved ([#495](https://github.com/echo8134/zobrist/pull/495))
+- *(deps)* override cross-spawn to ^7.1.1 ([#492](https://github.com/echo8134/zobrist/pull/492))
+- say why an analysis of selected games did not start and keep the choice ([#488](https://github.com/echo8134/zobrist/pull/488))
+
+### Performance
+
+- filter and sort the games of large databases faster ([#490](https://github.com/echo8134/zobrist/pull/490))
+- add downloaded games to large databases in seconds ([#480](https://github.com/echo8134/zobrist/pull/480))
+
 ## [0.4.0](https://github.com/echo8134/zobrist/compare/v0.3.0...v0.4.0) - 2026-12-24
 
 ### Added

@@ -71,11 +71,60 @@
   width: min(4 / 3 * var(--dialog-width), 90vw);
 }
 
+.tabs {
+  display: flex;
+  gap: var(--list-gap-above);
+  margin-top: var(--files-toolbar-gap);
+  border-bottom: 1px solid var(--game-data-line-color);
+}
+
+.tabs button {
+  height: var(--entry-height);
+  padding: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--tab-color);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tabs button:hover,
+.tabs [aria-selected="true"] {
+  color: var(--text-color);
+}
+
+.tabs [aria-selected="true"] {
+  border-bottom-color: var(--analysis-accent);
+}
+
+.tabs [data-used]::after {
+  content: "";
+  display: inline-block;
+  width: var(--tab-dot-size);
+  height: var(--tab-dot-size);
+  margin-left: var(--tab-dot-gap);
+  border-radius: 50%;
+  background: var(--tab-dot-color);
+  vertical-align: middle;
+}
+
+/* The pages lie on each other, so the window has the size of the largest one. */
+.pages {
+  display: grid;
+  margin-top: var(--list-gap-above);
+}
+
 .fields {
   display: grid;
+  grid-area: 1 / 1;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--collection-inset) var(--list-gap-above);
-  margin-top: var(--list-gap-above);
+  align-content: start;
+}
+
+.fields[inert] {
+  visibility: hidden;
 }
 
 .fields .wide {
@@ -126,15 +175,17 @@
   color: var(--dim-icon-button-color);
 }
 
-.results {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.choices {
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--files-toolbar-gap);
 }
 
-.results button {
+.choices button {
+  flex: 1 1 0;
   height: var(--field-height);
-  padding: 0;
+  padding: 0 var(--files-toolbar-gap);
+  white-space: nowrap;
   border: 1px solid var(--field-line-color);
   border-radius: var(--field-corner-radius);
   background: transparent;
@@ -143,10 +194,103 @@
   cursor: pointer;
 }
 
-.results button[aria-pressed="true"] {
+.choices button[aria-pressed="true"] {
   border-color: var(--analysis-accent);
   background: var(--analysis-tint);
   color: var(--analysis-accent);
+}
+
+.counts {
+  display: grid;
+  grid-template-columns: auto repeat(5, minmax(0, 1fr));
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  color: var(--list-head-color);
+}
+
+.counts :is(input, .centred) {
+  text-align: center;
+}
+
+.fields .option {
+  display: flex;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  color: var(--text-color);
+  accent-color: var(--analysis-accent);
+}
+
+.fields .option input {
+  width: auto;
+  height: auto;
+  margin: 0;
+}
+
+/* `cg-wrap` gives both the pieces that the player chose for the boards. */
+.fields .board {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  aspect-ratio: 1;
+  align-self: start;
+  outline: 1px solid var(--field-line-color);
+}
+
+.board button {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--light-square);
+  cursor: pointer;
+}
+
+.board button[data-dark] {
+  background: var(--dark-square);
+}
+
+.board button:hover {
+  box-shadow: inset 0 0 0 2px var(--analysis-accent);
+}
+
+.piece {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.palette {
+  display: grid;
+  gap: var(--collection-inset);
+  align-content: start;
+}
+
+.palette fieldset {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, var(--setup-piece-size)));
+  gap: var(--setup-piece-gap);
+}
+
+.pieceButton {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: var(--button-corner-radius);
+  background: transparent;
+  color: var(--icon-button-color);
+  cursor: pointer;
+}
+
+.pieceButton[aria-pressed="true"] {
+  background: var(--set-symbol-button-background-color);
+}
+
+.pieceButton svg {
+  width: var(--icon-button-icon-size);
+  height: var(--icon-button-icon-size);
+  stroke-width: var(--icon-button-icon-stroke);
 }
 
 .naming {

@@ -34,11 +34,6 @@
   /* A replay keeps room for this many move controls, the continuation picker among them. */
   --player-control-count: 6;
   --board-label-padding: 2px;
-  --board-top-room: calc(
-    48px +
-    var(--close-button-size) +
-    var(--tile-control-gap)
-  );
 
   --top-bar-height: 40px;
   --top-bar-background-color: #14181b;
@@ -128,8 +123,19 @@
   --board-frame-radius: 4px;
   --board-frame-label-size: 9px;
   --board-frame-shadow: 0 2px 8px rgb(0 0 0 / 28%);
-  --board-hint: #fffce0;
-  --board-hint-glow: rgb(255 209 71 / 75%);
+  --board-repertoire: #8a1fd0;
+  --board-move-best: #14803c;
+  --board-move-good: #8bd450;
+  --board-move-dubious: #f5cb2e;
+  --board-move-mistake: #f08228;
+  --board-move-blunder: #dc3232;
+  --board-last: #e0c23880;
+  --board-label: #4c463a;
+  --board-drawing-green: #1d7d34;
+  --board-drawing-red: #ab2424;
+  --board-drawing-blue: #1a469c;
+  --board-drawing-yellow: #dd8a00;
+  --board-drawing-edge: #ffffffb3;
   --board-azure-light: #fbfcff;
   --board-azure-dark: #4678b9;
   --board-azure-last: #ffda70bf;
@@ -160,12 +166,11 @@
   --board-lavender-dark: #9482ad;
 
   --user-content-width: 560px;
+  --user-page-width: 720px;
   --user-section-gap: 28px;
   --user-row-gap: 12px;
-  --user-row-inset: 8px;
-  --user-row-padding: 8px var(--user-row-inset);
+  --user-row-padding: 8px;
   --user-row-height: 58px;
-  --user-profile-icon-size: 44px;
   --user-piece-size: 34px;
   --user-glyph-size: 22px;
   --user-icon-radius: 7px;
@@ -264,6 +269,7 @@
   --collection-inset: 12px;
   --collection-indent: 16px;
   --collection-menu-width: 150px;
+  --menu-sign-width: 24px;
   --collection-min-height: 240px;
   --collection-heading-size: 15px;
 
@@ -326,7 +332,11 @@
   --tile-notation-padding: 12px var(--tile-text-margin) 8px;
   /* One line of text in the field. */
   --tile-comment-field-height: 36px;
-  --tile-close-inset: 8px;
+  --tile-control-size: 26px;
+  --tile-handle-width: 34px;
+  --tile-handle-height: 12px;
+  --tile-handle-touch-height: 20px;
+  --tile-handle-dot-step: 6px;
   --tile-control-gap: 2px;
   --tile-message-line-height: 18px;
   --tile-close-color: #9fadb4;
@@ -383,4 +393,73 @@ body {
 
 .actionButton:hover {
   background-color: var(--top-bar-background-color);
+}
+
+/* Every dialog has this frame, and the page behind it gets darker in every theme. */
+dialog {
+  border: 1px solid var(--button-line-color);
+  border-radius: var(--entry-corner-radius);
+  box-shadow: var(--popover-shadow);
+  background: var(--background-color);
+  color: inherit;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+/* The answer that a dialog expects, where it stands last, or the first step on an empty page. The
+   element in the selector wins over the class
+   that gives the button its shape. */
+button.mainButton {
+  border-color: var(--analysis-accent);
+  background: var(--analysis-accent);
+  color: var(--current-move-color);
+  font-weight: var(--top-bar-name-weight);
+}
+
+button.mainButton:enabled:hover {
+  background: color-mix(in srgb, var(--analysis-accent) 80%, var(--text-color));
+}
+
+button.mainButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* A list with nothing in it yet says what belongs there and offers the first step. */
+.emptyState {
+  display: grid;
+  justify-items: center;
+  gap: var(--tab-strip-gap);
+  margin-top: var(--collection-inset);
+  padding: var(--collection-gap) var(--collection-inset);
+  border: 1px dashed var(--field-line-color);
+  border-radius: var(--user-icon-radius);
+  color: var(--file-line-color);
+  text-align: center;
+}
+
+.emptyState > svg {
+  margin-bottom: var(--tab-strip-gap);
+  color: var(--analysis-accent);
+  stroke-width: var(--icon-button-icon-stroke);
+}
+
+.emptyState :is(h2, p) {
+  margin: 0;
+}
+
+.emptyState > svg + :is(h2, p) {
+  color: var(--text-color);
+  font: inherit;
+  font-weight: var(--analysis-main-weight);
+}
+
+.emptyState > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--game-data-gap);
+  margin-top: var(--collection-inset);
 }

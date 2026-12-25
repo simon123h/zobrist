@@ -38,7 +38,7 @@ struct Upgrading;
 
 impl Display for Upgrading {
     fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter.write_str("zobrist is converting this collection to its new file format. That happens once and takes a few minutes for a large one. Try again then.")
+        formatter.write_str("Zobrist is converting this database to its new file format. That happens once and takes a few minutes for a large one. Try again then.")
     }
 }
 
@@ -88,9 +88,9 @@ pub(super) fn upgrade(path: &Path) -> io::Result<()> {
             upgrades.late.insert(path.to_owned(), result);
             Err(Upgrading.into())
         }
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other(
-            "The conversion of this collection stopped.",
-        )),
+        Err(RecvTimeoutError::Disconnected) => {
+            Err(io::Error::other("The conversion of this database stopped."))
+        }
     }
 }
 
@@ -107,7 +107,7 @@ fn upgrade_alone(path: &Path) -> io::Result<()> {
     // Another request for the same collection can have upgraded it in the meantime.
     upgrade_database(path, write.permission()).map_err(|error| {
         let reason =
-            "This collection has the file format of an earlier zobrist and could not be converted.";
+            "This database has the file format of an earlier Zobrist and could not be converted.";
         io::Error::new(error.kind(), format!("{reason} {error}"))
     })
 }
@@ -177,7 +177,7 @@ mod tests {
         for path in [&sound, &damaged] {
             assert_eq!(
                 upgrade(path).unwrap_err().to_string(),
-                "zobrist is converting this collection to its new file format. That happens once and takes a few minutes for a large one. Try again then."
+                "Zobrist is converting this database to its new file format. That happens once and takes a few minutes for a large one. Try again then."
             );
         }
         drop(one);
@@ -193,7 +193,7 @@ mod tests {
         };
         assert_eq!(
             failure.to_string(),
-            "This collection has the file format of an earlier zobrist and could not be converted. damaged zobrist database"
+            "This database has the file format of an earlier Zobrist and could not be converted. damaged zobrist database"
         );
         assert!(!UPGRADES.lock().unwrap().late.contains_key(&damaged));
         Ok(())

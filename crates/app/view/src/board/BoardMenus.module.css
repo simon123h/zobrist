@@ -15,6 +15,13 @@
   position: relative;
 }
 
+.actions {
+  --icon-button-width: var(--player-control-width);
+  --icon-button-height: var(--button-height);
+  display: flex;
+  margin: 0 var(--tab-strip-gap);
+}
+
 .title {
   height: var(--button-height);
   padding: var(--position-button-padding);

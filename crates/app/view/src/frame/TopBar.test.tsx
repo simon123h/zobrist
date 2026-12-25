@@ -2,6 +2,7 @@ import { Children, isValidElement, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 import type { Shown, Tab } from "../board/tabs";
+import { Answered } from "../component";
 import { ApplicationMenus, applicationMenus, TopBar } from "./TopBar";
 
 vi.mock("react", async (original) => {
@@ -18,6 +19,7 @@ function commands() {
     iconBarOpen: true,
     onToggleIconBar: vi.fn(),
     splitAction: { name: "Split view", disabled: false, run: vi.fn() },
+    onShowTour: vi.fn(),
     onShowShortcuts: vi.fn(),
   };
 }
@@ -33,13 +35,14 @@ test("File, View and Help list their entries and run the commands of the frame",
   ).toEqual([
     ["File", ["New board", "Open…"]],
     ["View", ["Icon bar", "---", "Split view"]],
-    ["Help", ["Keyboard shortcuts", "---", "Version 1.2.3"]],
+    ["Help", ["Guided tour", "Keyboard shortcuts", "---", "Version 1.2.3"]],
   ]);
   const called = [
     ["New board", frame.onOpenTab],
     ["Open…", frame.onOpenFiles],
     ["Icon bar", frame.onToggleIconBar],
     ["Split view", frame.splitAction.run],
+    ["Guided tour", frame.onShowTour],
     ["Keyboard shortcuts", frame.onShowShortcuts],
   ] as const;
   for (const [chosen, command] of called) {
@@ -77,6 +80,7 @@ test("View checks the icon bar while it is open and Help shows the version once 
     "Icon bar",
     "---",
     "Split view",
+    "Guided tour",
     "Keyboard shortcuts",
   ]);
   expect(entriesOf(true, "0.9.0")).toContainEqual(
@@ -98,12 +102,17 @@ function stripCommands(shown: Shown) {
     onCancelDrag: vi.fn(),
     onOpenTab: vi.fn(),
     onOpenFiles: vi.fn(),
+    onShowTour: vi.fn(),
     onBeforeTabPress: vi.fn(),
   };
 }
 
-function render(shown: Shown) {
-  return renderToStaticMarkup(<TopBar {...stripCommands(shown)} />);
+function render(shown: Shown, answered = () => true) {
+  return renderToStaticMarkup(
+    <Answered value={answered}>
+      <TopBar {...stripCommands(shown)} />
+    </Answered>,
+  );
 }
 
 test("one closed Application menu button stands between the plus button and the split control on Files, a board and a split", () => {
@@ -186,11 +195,11 @@ test("the open Application menu lists File, View and Help as labelled groups, an
     { heading: "View", entries: ["Icon bar", "---", "Split view"] },
     {
       heading: "Help",
-      entries: ["Keyboard shortcuts", "---", "Version 1.2.3"],
+      entries: ["Guided tour", "Keyboard shortcuts", "---", "Version 1.2.3"],
     },
   ]);
-  // The trigger and the six entries.
-  expect(menu.match(/<button/g)).toHaveLength(7);
+  // The trigger and the seven entries.
+  expect(menu.match(/<button/g)).toHaveLength(8);
   expect(menu).toMatch(
     /<button[^>]*role="menuitemcheckbox" aria-checked="true" aria-label="Icon bar"/,
   );
@@ -213,6 +222,7 @@ test("the Application menu offers again the commands of the tab strip and of Fil
     expect(menus.props.onToggleIconBar).toBe(strip.onToggleIconBar);
     expect(menus.props.iconBarOpen).toBe(true);
     expect(menus.props.splitAction).toBe(strip.splitAction);
+    expect(menus.props.onShowTour).toBe(strip.onShowTour);
     return null;
   }
   renderToStaticMarkup(<Strip />);
@@ -313,4 +323,17 @@ test("the split control names the active half and the picker has its own title",
   });
   expect(stacked).toContain('aria-description="Top view active"');
   expect(stacked).toContain('aria-description="Bottom half of a split view"');
+});
+
+test("a file names its path only where it is on the disk", () => {
+  const shown = {
+    ...start,
+    documents: [
+      { path: "/0a0a/Alapin.pgn", title: "Alapin", page: "Files" as const },
+    ],
+  };
+  expect(render(shown)).toContain('title="/0a0a/Alapin.pgn"');
+  const web = render(shown, () => false);
+  expect(web).toContain('title="Alapin"');
+  expect(web).not.toContain("0a0a");
 });

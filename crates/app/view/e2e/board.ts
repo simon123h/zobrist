@@ -105,6 +105,25 @@ export async function play(
   await expectMove(app, move);
 }
 
+/** Plays a move on the board of an exercise, which stands with this side at the bottom. */
+export async function playExercise(
+  app: WebdriverIO.Browser,
+  bottom: "white" | "black",
+  ...squares: [string, string]
+) {
+  const board = app.$("main:not([hidden]) cg-board");
+  const side = (await board.getSize("width")) / (bottom === "white" ? 8 : -8);
+  for (const square of squares)
+    await clickAt(
+      board,
+      {
+        x: Math.round(("abcdefgh".indexOf(square.charAt(0)) - 3.5) * side),
+        y: Math.round((4.5 - Number(square.charAt(1))) * side),
+      },
+      app,
+    );
+}
+
 export async function rightClick(
   target: ReturnType<typeof browser.$>,
   offset = { x: 0, y: 0 },
@@ -142,8 +161,10 @@ export async function waitForSession(
   );
 }
 
+type BoardMenu = "Game" | "Edit" | "View" | "Analysis" | "Training";
+
 export async function boardMenuEntry(
-  menu: "Game" | "Edit" | "View",
+  menu: BoardMenu,
   name: string,
   app: WebdriverIO.Browser = browser,
 ) {
@@ -157,7 +178,7 @@ export async function boardMenuEntry(
 }
 
 export async function chooseBoardTool(
-  menu: "Game" | "Edit" | "View",
+  menu: BoardMenu,
   name: string,
   app: WebdriverIO.Browser = browser,
 ) {

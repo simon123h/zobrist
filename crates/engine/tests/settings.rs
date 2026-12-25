@@ -8,7 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use zobrist_engine::{Engine, EngineOption, LineCount, Position, engine_options, validate_options};
+use zobrist_engine::{
+    Engine, EngineOption, LineCount, Position, Share, engine_options, validate_options,
+};
 
 // On Unix, another test forking as we write its sibling's script can inherit the
 // writable descriptor until exec and make the script temporarily unexecutable.
@@ -270,6 +272,7 @@ fn analysis_applies_only_valid_overrides_before_ready_and_keeps_multipv_on_the_b
             ("MultiPV".into(), "4".into()),
             ("Ponder".into(), "true".into()),
         ]),
+        None,
     )?;
     #[cfg(unix)]
     drop(starting);
@@ -299,6 +302,84 @@ fn analysis_applies_only_valid_overrides_before_ready_and_keeps_multipv_on_the_b
         ]
     );
     fs::remove_dir_all(directory)
+}
+
+#[test]
+fn a_share_sets_threads_and_memory_that_have_no_override() -> io::Result<()> {
+    #[cfg(unix)]
+    let starting = SCRIPT_START
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (directory, program) = fixture("share")?;
+    let engine = Engine::start_with_options(
+        &program,
+        1,
+        Position {
+            command: "position startpos".into(),
+            chess960: false,
+        },
+        LineCount::try_from(1).unwrap(),
+        BTreeMap::from([("hash".into(), "64".into())]),
+        Some(Share {
+            threads: 40,
+            hash: 512,
+        }),
+    )?;
+    #[cfg(unix)]
+    drop(starting);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while engine.snapshot().unwrap().lines.is_empty() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let snapshot = engine.snapshot().unwrap();
+    // The program takes at most 32 threads, and the player chose the memory.
+    assert_eq!((snapshot.threads, snapshot.hash), (Some(32), Some(64)));
+    drop(engine);
+    let commands = fs::read_to_string(directory.join("engine.commands"))?;
+    let commands: Vec<_> = commands.lines().collect();
+    assert!(commands.contains(&"setoption name Threads value 32"));
+    assert!(commands.contains(&"setoption name Hash value 64"));
+    fs::remove_dir_all(directory)
+}
+
+#[test]
+fn a_share_leaves_the_computer_responsive() {
+    let share = |processors, cores, memory| {
+        let Share { threads, hash } = Share::of(processors, cores, memory);
+        (threads, hash)
+    };
+    assert_eq!(share(16, 8, 32_000), (8, 1024));
+    assert_eq!(share(8, 8, 15_900), (7, 512));
+    assert_eq!(share(8, 4, 7_900), (4, 256));
+    assert_eq!(share(1, 1, 1_000), (1, 32));
+    // A system that cannot name its cores.
+    assert_eq!(share(4, 0, 3_900), (3, 128));
+}
+
+#[test]
+fn a_program_that_takes_enough_or_chooses_for_itself_keeps_its_settings() {
+    let suggested = |name: &str, initial: &str, max| {
+        EngineOption {
+            name: name.into(),
+            kind: "spin".into(),
+            initial: initial.into(),
+            min: Some(0),
+            max: Some(max),
+            choices: Vec::new(),
+            managed: None,
+        }
+        .suggested(Share {
+            threads: 7,
+            hash: 512,
+        })
+    };
+    assert_eq!(suggested("Threads", "1", 1024), Some("7".into()));
+    assert_eq!(suggested("threads", "1", 4), Some("4".into()));
+    assert_eq!(suggested("Threads", "8", 1024), None);
+    assert_eq!(suggested("Threads", "0", 128), None);
+    assert_eq!(suggested("Hash", "16", 33_554_432), Some("512".into()));
+    assert_eq!(suggested("Skill Level", "1", 20), None);
 }
 
 #[cfg(unix)]

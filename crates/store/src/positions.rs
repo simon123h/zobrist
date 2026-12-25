@@ -1,6 +1,7 @@
 //! Finds positions by replaying games. Only Chess equality can produce a match.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::PoisonError;
 
@@ -182,8 +183,22 @@ impl<'a> GameReader<'a> {
         }
     }
 
-    /// The decoder at this zero-based number. The caller reads exactly this game.
+    /// The decoder at this zero-based number. The caller reads the row and the main line of
+    /// exactly this game.
     pub(super) fn at(&mut self, number: u64) -> Result<&mut Decoder<'a>, OpenError> {
+        self.reach(number, Decoder::skip_position)
+    }
+
+    /// Like [`Self::at`], for a caller that also reads the annotations of each game.
+    pub(super) fn annotated_at(&mut self, number: u64) -> Result<&mut Decoder<'a>, OpenError> {
+        self.reach(number, Decoder::skip_stored_game)
+    }
+
+    fn reach(
+        &mut self,
+        number: u64,
+        skip: impl Fn(&mut Decoder<'a>) -> io::Result<()>,
+    ) -> Result<&mut Decoder<'a>, OpenError> {
         let next = self.near.as_ref().map(|(next, _)| *next);
         if next.is_none_or(|next| !(next..next + BLOCK_GAMES).contains(&number)) {
             let (first, location) = self.database.near(number);
@@ -195,7 +210,7 @@ impl<'a> GameReader<'a> {
         }
         let (next, decoder) = self.near.as_mut().ok_or(OpenError::Damaged)?;
         for _ in *next..number {
-            decoder.skip_position()?;
+            skip(decoder)?;
         }
         *next = number + 1;
         Ok(decoder)

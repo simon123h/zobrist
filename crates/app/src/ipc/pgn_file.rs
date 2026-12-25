@@ -63,10 +63,8 @@ pub enum RefusalReason {
     ExistsAlready,
     /// The file cannot be created.
     CannotCreate,
-    /// A drop must contain exactly one file.
+    /// A drop must contain exactly one item.
     OneFileAtATime,
-    /// The dropped item is a directory.
-    DroppedFolder,
     /// The dropped file has a different extension.
     NotPgn,
 }

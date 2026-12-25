@@ -14,7 +14,7 @@ const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
 );
 
-const board = () => browser.$("main cg-board");
+const board = () => browser.$("main[data-game] cg-board");
 const tab = (positionFromLeft: number) =>
   browser.$(
     `header [role="tablist"] > :nth-child(${positionFromLeft} of :has(> [data-board-tab])) [role="tab"]`,
@@ -71,7 +71,7 @@ async function drawWithKeys(
 ) {
   const send = (event: string, square: string) =>
     browser.execute(`
-      const board = document.querySelector("main cg-board");
+      const board = document.querySelector("main[data-game] cg-board");
       const { x, y, width } = board.getBoundingClientRect();
       const square = "${square}";
       board.dispatchEvent(new MouseEvent("${event}", {
@@ -145,7 +145,6 @@ describe("the shapes on the board", () => {
       "Flip board",
       "Board appearance…",
       "Clear drawings",
-      "Close tile",
     ]);
     await menu.$("button=Flip board").click();
     await expect(menu).not.toExist();
@@ -214,7 +213,6 @@ describe("the shapes on the board", () => {
     expect(await menu.$$("button").map((item) => item.getText())).toEqual([
       "Flip board",
       "Board appearance…",
-      "Close tile",
     ]);
     await browser.keys("Escape");
     await browser.keys(["Control", "z"]);

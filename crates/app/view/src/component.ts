@@ -3,25 +3,56 @@ import { createContext, type ReactNode } from "react";
 import type { ChangedGameFile } from "./generated/ChangedGameFile";
 import type { DatabaseGameTarget } from "./generated/DatabaseGameTarget";
 import type { DesktopRequest } from "./generated/DesktopRequest";
+import type { ExerciseMove } from "./generated/ExerciseMove";
+import type { ExercisePosition } from "./generated/ExercisePosition";
 import type { GameFile } from "./generated/GameFile";
 import type { GamePicture } from "./generated/GamePicture";
+import type { GradedMove } from "./generated/GradedMove";
+import type { LineStep } from "./generated/LineStep";
 import type { MoveSquares } from "./generated/MoveSquares";
 import type { Response } from "./generated/Response";
 import type { Side } from "./generated/Side";
 
 /** One topic of the app. It offers faces. The frame decides where a face stands and whether it shows. */
+export type ImportPlace = "Lichess" | "Chess.com" | "PGN file";
+/** One kind of games of a place, such as the studies on Lichess. */
+export type ImportChoice = { place: ImportPlace; part: string };
+
 export type Component = {
   /** Unique. The label in the icon bar, the heading of the page, and the key of the layout. */
   name: string;
   /** The PGN file that takes a game without a file. At most one component answers. */
   saveTarget?: () => string | undefined;
 } & (
-  | { beside: Beside; page?: undefined; home?: undefined; hears?: undefined }
+  | {
+      beside: Beside;
+      page?: undefined;
+      home?: undefined;
+      today?: undefined;
+      startGame?: undefined;
+      imports?: undefined;
+      hears?: undefined;
+    }
   | {
       beside?: Beside;
       page: Page;
       /** A section on Home, in the order of the list. */
       home?: (props: { app: PageApp }) => ReactNode;
+      /** A line in For you today on Files. It draws nothing while there is nothing to do. */
+      today?: (props: { app: PageApp; active: boolean }) => ReactNode;
+      /**
+       * The game at the top of Files while the player has none to continue. Without a game it
+       * draws `otherwise`. At most one component answers.
+       */
+      startGame?: (props: {
+        app: PageApp;
+        active: boolean;
+        otherwise: ReactNode;
+      }) => ReactNode;
+      /** What the component brings in on the Import page. */
+      imports?: readonly (ImportChoice & {
+        view: (props: { app: PageApp; active: boolean }) => ReactNode;
+      })[];
       /** What the component does when a fact is told. It runs also while no face of the component is shown. */
       hears?: {
         [Notice in keyof Notices]?: (
@@ -38,6 +69,7 @@ export const BoardIdentity = createContext<object>({});
 /** Revisions of shared data that can change while another page stays visible. */
 export const AccountRevision = createContext(0);
 export const LibraryRevision = createContext(0);
+export const TablebaseFilesRevision = createContext(0);
 
 /** Each board keeps its own face identities across remounts and changes of focus. */
 export const FaceIdentity = createContext<object>({});
@@ -66,17 +98,36 @@ export const PreviewBoard = createContext<
   | null
 >(null);
 
+/** A face can show another position on its board until it passes nothing. */
+export const ShowOnBoard = createContext<
+  ((position: LineStep | undefined) => void) | undefined
+>(undefined);
+
+/** A board that takes a move in a position of no open game. A new position object resets it. */
+export const ExerciseBoard = createContext<
+  | ((props: {
+      position: ExercisePosition;
+      bottomSide: Side;
+      onMove: (move: ExerciseMove) => void;
+    }) => ReactNode)
+  | null
+>(null);
+
 /** An implicit workspace change can reveal an existing face without starting its task. */
 export const StartFaceTasks = createContext(true);
 
-/** A face can append its container's close action to its own context menu. */
-export const CloseTile = createContext<(() => void) | undefined>(undefined);
-
 export const AnalysisTile = createContext(1);
+/** What one analysis tile does, and the engine it runs or would start next. */
 export type AnalysisControl = {
   running: boolean;
-  current: boolean;
-  start: (() => void) | undefined;
+  engine: string | undefined;
+  /** Starts the engine of the tile, or the one named here from now on. */
+  start: (engine?: string) => void;
+};
+export type AnalysisTarget = {
+  tile: object;
+  control: AnalysisControl | undefined;
+  reveal: () => void;
 };
 export const PublishAnalysis = createContext<
   ((tile: object, control: AnalysisControl | undefined) => void) | undefined
@@ -102,11 +153,20 @@ type Beside = {
     game: Game;
     onMoves: (moves: MoveSquares[]) => void;
   }) => ReactNode;
-  /** Board-level controls for the analysis running in this face. */
+  /** Grades the moves of the board while it is active there, for a piece in the player's hand. */
+  liveAnalysis?: (props: {
+    game: Game;
+    active: boolean;
+    onMoves: (moves: GradedMove[]) => void;
+    onProblem: (problem: string | undefined) => void;
+  }) => ReactNode;
+  /** Board-level controls for the analyses of one board. They choose the engine of each tile. */
   analysisTools?: (props: {
-    running: boolean;
-    toggle: (() => void) | undefined;
-    add: (() => void) | undefined;
+    targets: readonly AnalysisTarget[];
+    add: (() => object | undefined) | undefined;
+    close: (tiles: readonly object[]) => void;
+    /** Shows the page of the component. */
+    showPage: () => void;
   }) => ReactNode;
   /**
    * The face beside the board, which is also the content of a tile. It lives while its board
@@ -139,15 +199,6 @@ type Beside = {
     zone: "Board" | "Notation";
   };
 };
-export const fileKinds = [
-  "All files",
-  "Favorites",
-  "Databases",
-  "PGN files",
-  "Folders",
-] as const;
-export type FileKind = (typeof fileKinds)[number];
-
 /** Each source owns its rows and actions. The frame combines them into one Files tab. */
 export type FileListing = {
   open: () => void;
@@ -156,14 +207,13 @@ export type FileListing = {
   ready: boolean;
   count: number;
   content: ReactNode;
-  online?: ReactNode;
   status?: ReactNode;
   picker?: ReactNode;
 };
 
 export type FileOptions = {
-  fileFilter?: string;
-  fileKind?: FileKind | "Opening repertoire";
+  /** List only the databases of the player's opening repertoire. */
+  repertoire?: boolean;
   renderFiles?: (listing: FileListing) => ReactNode;
 };
 
@@ -194,6 +244,31 @@ export type Game = {
   /** Draws a picture that Rust answered to a request of the component's own. With `from`, only while the board still stands there. */
   draw(picture: GamePicture, from?: BoardPlace): void;
 };
+
+/**
+ * Whether a request has an answer. The web app cannot answer every request of the desktop app, and
+ * a control without an answer does not show.
+ */
+export const Answered = createContext<
+  (type: DesktopRequest["type"]) => boolean
+>(() => true);
+
+/** What the website brings for the account that is signed in there. The desktop app has none. */
+export const Site = createContext<
+  | {
+      /** Its own pages by their names in the icon bar. Null hides a page from this account. */
+      pages: { Feedback: ReactNode } & Readonly<Record<string, ReactNode>>;
+      /** More categories of Settings by their names. */
+      settings: Readonly<Record<string, ReactNode>>;
+    }
+  | undefined
+>(undefined);
+
+/** The open boards that can take a game from a list, the last used one first. */
+export const ReceivingBoards = createContext<{
+  boards: readonly (Pick<Game, "id" | "draw"> & { name: string })[];
+  databaseWritten: (path: string) => void;
+}>({ boards: [], databaseWritten: () => {} });
 
 type AskedOfGame = Extract<DesktopRequest, { game: number }>;
 /** Every request about one game that Rust answers with the new picture, without the game. */
@@ -260,6 +335,8 @@ export type App = {
     databaseTarget?: DatabaseGameTarget;
     /** The reference face that should seed the comparison on the new board. */
     source?: object;
+    /** The side that the player prepares to play. Without it White stands at the bottom. */
+    bottomSide?: Side;
     /** Do not interrupt a field the player started editing while this game was loading. */
     background?: boolean;
   }): void;
@@ -282,6 +359,8 @@ export type PageApp = App & {
 /** The facts that cross components. A component never calls another one. */
 export type Notices = {
   accountsChanged: undefined;
+  /** The player signed in to Zobrist or out again. */
+  zobristAccountChanged: undefined;
   libraryChanged: undefined;
   openPgn: { path: string };
   convertPgn: { path: string };
@@ -290,8 +369,12 @@ export type Notices = {
   databaseWritten: { path: string };
   /** The player chose a collection of Files on another page. */
   openDatabase: { path: string; title: string; background: boolean };
+  /** The player wants to train this repertoire, or go through the chosen games of it once. */
+  trainRepertoire: { path: string; games: number[] };
+  /** The player asked for this part of the Import page. */
+  openImport: ImportChoice;
   /** The player needs the accounts in User to go on. */
-  connectAccount: { service: "Lichess" };
+  connectAccount: { service: "Lichess" | "Zobrist" };
   /** A game of a file moved in its file or left it. */
   gameFileChanged: ChangedGameFile;
   deletedGame: GameFile;

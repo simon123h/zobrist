@@ -18,7 +18,12 @@ import {
   replyWithPlayerGames,
   signInAs,
 } from "./game-export";
-import { allCollections, documentTab } from "./library";
+import {
+  allCollections,
+  closeUses,
+  documentTab,
+  showGamesImport,
+} from "./library";
 import { removeFolder } from "./remove-folder";
 
 const root = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -40,11 +45,9 @@ function withoutSaveTime(path: string) {
 
 const main = (app: WebdriverIO.Browser) => app.$("main:not([hidden])");
 const rows = (app: WebdriverIO.Browser) =>
-  main(app).$$('ul[aria-label="My games collections"] li');
+  main(app).$$('ul[aria-label="My games databases"] li');
 const row = (app: WebdriverIO.Browser, position: number) =>
-  main(app).$(
-    `ul[aria-label="My games collections"] li:nth-child(${position})`,
-  );
+  main(app).$(`ul[aria-label="My games databases"] li:nth-child(${position})`);
 
 async function showMyGames(app: WebdriverIO.Browser) {
   await app.$("nav").$("aria/My games").click();
@@ -53,7 +56,7 @@ async function showMyGames(app: WebdriverIO.Browser) {
 
 const fileRow = (app: WebdriverIO.Browser, path: string) =>
   main(app).$(
-    `section[aria-label="Collections"] li:has(> button[aria-description="${path}"])`,
+    `section[aria-label="Databases"] li:has(> button[aria-description="${path}"])`,
   );
 
 async function manage(app: WebdriverIO.Browser, path: string) {
@@ -62,7 +65,7 @@ async function manage(app: WebdriverIO.Browser, path: string) {
   // Files disables this button while it saves a change or rereads its lists.
   await expect(button).toBeEnabled();
   await button.click();
-  return app.$('[role="menu"][aria-label="Manage collection"]');
+  return app.$('[role="menu"][aria-label="Manage database"]');
 }
 
 async function submenu(app: WebdriverIO.Browser, path: string, name: string) {
@@ -82,6 +85,7 @@ async function check(
   const choice = choices.$(`[role="menuitemcheckbox"][aria-label="${name}"]`);
   await expect(choice).toHaveAttribute("aria-checked", String(!checked));
   await choice.click();
+  if (menu === "Use as") await closeUses(app);
   await expect(choices).not.toExist();
 }
 
@@ -180,16 +184,16 @@ describe("My games", () => {
       await visitPage(work, "My games", async (app) => {
         await app.$("nav").$("aria/Files").click();
         await expect(main(app)).toHaveText(
-          expect.stringContaining("collection tags"),
+          expect.stringContaining("database tags"),
         );
         await expect(
-          main(app).$('button[aria-label="Favorite Club.zobrist"]'),
+          main(app).$('button[aria-label="Favourite Club.zobrist"]'),
         ).not.toExist();
         await openFile(app, { kind: "Zobrist", path: club });
         await expect(documentTab(app, club)).toBeDisplayed();
         await app.$("nav").$("aria/Files").click();
         await expect(main(app)).toHaveText(
-          expect.stringContaining("collection tags"),
+          expect.stringContaining("database tags"),
         );
         await expect(fileRow(app, club)).not.toExist();
       });
@@ -212,7 +216,7 @@ describe("My games", () => {
         await app.setWindowSize(1280, 800);
         await expect(main(app).$("h1")).toHaveText("My games");
         await expect(main(app).$('p[role="status"]')).toHaveText(
-          "No collections here yet. In Files, open the menu of a database and choose Use as, then My games, or add a tag that shows in My games. Import brings in your Lichess games or public Chess.com games.",
+          "No databases here yet. Import your games, or open the menu of a database in Files and choose Use as, then My games, or add a tag that shows in My games.",
         );
         await expect(main(app).$("p=Coming soon")).not.toExist();
         await expect(rows(app)).toBeElementsArrayOfSize(0);
@@ -231,6 +235,15 @@ describe("My games", () => {
         await app.saveScreenshot(join(screenshots, "my-games-empty.png"));
         await app.keys("Escape");
         await expect(menu).not.toExist();
+        for (const service of ["Lichess", "Chess.com"]) {
+          await main(app).$(`button=Import from ${service}`).click();
+          const panel = main(app).$(
+            `section[aria-label="Import from ${service}"]`,
+          );
+          await expect(panel).toBeDisplayed();
+          await expect(main(app).$("h1")).toHaveText("Files");
+          await showMyGames(app);
+        }
         await expect(
           app.$$('nav [aria-label="My games"]'),
         ).toBeElementsArrayOfSize(1);
@@ -244,13 +257,11 @@ describe("My games", () => {
           "aria-selected",
           "true",
         );
-        const details = main(app).$(
-          'section[aria-label="Selected collection"]',
-        );
+        const details = main(app).$('section[aria-label="Selected database"]');
         await expect(details.$("h2 button")).toHaveAttribute("title", club);
         await expect(details.$("span=2 games")).toBeDisplayed();
         await expect(
-          details.$('table[aria-label="Collection games"] tbody tr'),
+          details.$('table[aria-label="Database games"] tbody tr'),
         ).toBeDisplayed();
 
         await check(app, online, "Use as", "My games", true);
@@ -264,7 +275,7 @@ describe("My games", () => {
           "true",
         );
         await expect(
-          main(app).$('section[aria-label="Selected collection"] h2 button'),
+          main(app).$('section[aria-label="Selected database"] h2 button'),
         ).toHaveAttribute("title", online);
 
         const menuOfClub = await manage(app, club);
@@ -291,7 +302,7 @@ describe("My games", () => {
           "true",
         );
         await expect(
-          main(app).$('section[aria-label="Selected collection"] h2 button'),
+          main(app).$('section[aria-label="Selected database"] h2 button'),
         ).toHaveText("Club games");
 
         await check(app, online, "Use as", "General", true);
@@ -304,7 +315,7 @@ describe("My games", () => {
         await expect(documentTab(app, club)).not.toExist();
         await showMyGames(app);
         await expect(main(app).$('p[role="status"]')).toHaveText(
-          expect.stringContaining("No collections here yet."),
+          expect.stringContaining("No databases here yet."),
         );
         await expect(rows(app)).toBeElementsArrayOfSize(0);
         expect(readFileSync(club)).toEqual(fixture);
@@ -383,7 +394,7 @@ describe("My games", () => {
       await visitPage(work, "My games", async (app) => {
         await app.setWindowSize(1280, 800);
         await expect(main(app).$('p[role="status"]')).toHaveText(
-          expect.stringContaining("No collections here yet."),
+          expect.stringContaining("No databases here yet."),
         );
 
         await createTag(app, club, blitz, true);
@@ -505,14 +516,7 @@ describe("My games", () => {
       await replyWithPlayerGames("games");
       await visitPage(work, "My games", async (app) => {
         await app.setWindowSize(1280, 800);
-        const lichess = async () => {
-          const menu = await importMenu(app);
-          await menu
-            .$('[role="menuitem"][aria-label="Import from Lichess"]')
-            .click();
-          return main(app).$('section[aria-label="Import from Lichess"]');
-        };
-        const panel = await lichess();
+        const panel = await showGamesImport(app, "Lichess");
         await expect(panel.$('p[role="status"]')).toHaveText(
           "No Lichess account is connected. Connect it in User, then return here.",
         );
@@ -536,12 +540,11 @@ describe("My games", () => {
         await fetch(
           `${address.searchParams.get("redirect_uri")}?code=fixture-code&state=${address.searchParams.get("state")}`,
         );
-        await expect(app.$("main summary")).toHaveText(
-          expect.stringContaining("Connected as RookExample"),
-        );
+        await expect(
+          app.$('section[aria-labelledby="chess-accounts"]'),
+        ).toHaveText(expect.stringContaining("Connected as RookExample"));
 
-        await showMyGames(app);
-        const linked = await lichess();
+        const linked = await showGamesImport(app, "Lichess");
         await expect(linked.$('p[role="status"]')).toHaveText(
           "Connected as RookExample",
         );
@@ -562,7 +565,6 @@ describe("My games", () => {
 
         await app.$("nav").$("aria/User").click();
         await expect(main(app).$("h1")).toHaveText("User");
-        await main(app).$("summary").click();
         await expect(main(app).$("button=Disconnect")).toBeDisplayed();
         await expect(main(app).$(publicGames)).not.toExist();
         expect(await exportPaths()).toEqual([]);
@@ -591,12 +593,7 @@ describe("My games", () => {
       try {
         await replyWithPlayerGames("games");
         await visitPage(work, "My games", async (app) => {
-          await (await importMenu(app))
-            .$('button[aria-label="Import from Lichess"]')
-            .click();
-          const panel = main(app).$(
-            'section[aria-label="Import from Lichess"]',
-          );
+          const panel = await showGamesImport(app, "Lichess");
           await panel.$("aria/From").setValue("2026-03-01");
           await panel.$("aria/To").setValue("2026-03-03");
           await panel.$("button=Import games").click();
@@ -611,6 +608,7 @@ describe("My games", () => {
           );
           expect(saved("databases.json")).toEqual([file]);
           expect(saved("library.json")[file].role).toBe("MyGames");
+          await showMyGames(app);
           await expect(rows(app)).toBeElementsArrayOfSize(1);
           expect(readFileSync(file)).toEqual(published);
         });
@@ -638,13 +636,7 @@ describe("My games", () => {
     const panel = (app: WebdriverIO.Browser) =>
       main(app).$('section[aria-label="Import from Lichess"]');
     const openPanel = async (app: WebdriverIO.Browser, name: string) => {
-      await showMyGames(app);
-      if (!(await panel(app).isExisting())) {
-        const menu = await importMenu(app);
-        await menu
-          .$('[role="menuitem"][aria-label="Import from Lichess"]')
-          .click();
-      }
+      await showGamesImport(app, "Lichess");
       await expect(panel(app).$('p[role="status"]')).toHaveText(
         `Connected as ${name}`,
       );
@@ -674,9 +666,9 @@ describe("My games", () => {
       await fetch(
         `${address.searchParams.get("redirect_uri")}?code=fixture-code&state=${address.searchParams.get("state")}`,
       );
-      await expect(app.$("main summary")).toHaveText(
-        expect.stringContaining(`Connected as ${name}`),
-      );
+      await expect(
+        app.$('section[aria-labelledby="chess-accounts"]'),
+      ).toHaveText(expect.stringContaining(`Connected as ${name}`));
     };
     try {
       await signInAs("RookExample");
@@ -698,7 +690,9 @@ describe("My games", () => {
         await panel(app).$("button=Import games").click();
         await expect(panel(app).$("output")).toHaveText("No new games.");
         expect(existsSync(rook)).toBe(false);
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(0);
+        await showGamesImport(app, "Lichess");
 
         // Nothing counts as imported before the collection is published.
         await replyWithPlayerGames("hold");
@@ -708,13 +702,16 @@ describe("My games", () => {
         await expect(panel(app).$("aria/From")).toBeDisabled();
         await app.waitUntil(async () => (await exportPaths()).length > 0);
         expect(existsSync(rook)).toBe(false);
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(0);
+        await showGamesImport(app, "Lichess");
         await replyWithPlayerGames("games");
         // The batch holds one game twice, one ID that differs only in case, and one variant.
         await expect(panel(app).$("output")).toHaveText(
-          "Added 2 games to Lichess RookExample. Skipped 1 game already in the collection. Left out 1 game that zobrist could not read, such as a chess variant.",
+          "Added 2 games to Lichess RookExample. Skipped 1 game already in the database. Left out 1 game that Zobrist could not read, such as a chess variant.",
         );
         expect(await exportPaths()).toEqual([march]);
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(1);
         await expect(row(app, 1).$("button")).toHaveText("Lichess RookExample");
         await app.saveScreenshot(join(screenshots, "my-games-imported.png"));
@@ -729,16 +726,14 @@ describe("My games", () => {
           "aria-selected",
           "true",
         );
-        const details = main(app).$(
-          'section[aria-label="Selected collection"]',
-        );
+        const details = main(app).$('section[aria-label="Selected database"]');
         await expect(details.$("span=2 games")).toBeDisplayed();
 
         const first = readFileSync(rook);
         await openPanel(app, "RookExample");
         await start(app, "2026-03-01", "2026-03-03");
         await expect(panel(app).$("output")).toHaveText(
-          "No new games. Skipped 3 games already in the collection. Left out 1 game that zobrist could not read, such as a chess variant.",
+          "No new games. Skipped 3 games already in the database. Left out 1 game that Zobrist could not read, such as a chess variant.",
         );
         expect(readFileSync(rook)).toEqual(first);
 
@@ -747,8 +742,9 @@ describe("My games", () => {
         );
         await start(app, "2026-02-01", "2026-03-01");
         await expect(panel(app).$("output")).toHaveText(
-          "Added 1 game to Lichess RookExample. Skipped 1 game already in the collection.",
+          "Added 1 game to Lichess RookExample. Skipped 1 game already in the database.",
         );
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(1);
         await documentTab(app, rook).click();
         await expect(details.$("span=3 games")).toBeDisplayed();
@@ -765,14 +761,13 @@ describe("My games", () => {
         await openPanel(app, "RookExample");
         await start(app, "2026-02-01", "2026-03-03");
         await expect(panel(app).$("output")).toHaveText(
-          "No new games. Skipped 4 games already in the collection. Left out 1 game that zobrist could not read, such as a chess variant.",
+          "No new games. Skipped 4 games already in the database. Left out 1 game that Zobrist could not read, such as a chess variant.",
         );
         expect(readFileSync(rook)).toEqual(imported);
         expect(saved("databases.json")).toEqual([rook]);
 
         // Another account never writes to the collection of the first.
         await app.$("nav").$("aria/User").click();
-        await app.$("main summary").click();
         await app.$("button=Disconnect").click();
         await expect(app.$("button=Connect")).toBeEnabled();
         await signInAs("KnightSample");
@@ -782,6 +777,7 @@ describe("My games", () => {
         await expect(panel(app).$("output")).toHaveText(
           "Added 1 game to Lichess KnightSample.",
         );
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(2);
         await expect(row(app, 1).$("button")).toHaveText(
           "Lichess KnightSample",
@@ -798,13 +794,16 @@ describe("My games", () => {
         const menu = await manage(app, knight);
         await menu.$("button=Remove from Files").click();
         await expect(fileRow(app, knight)).not.toExist();
-        await openPanel(app, "KnightSample");
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(1);
+        await openPanel(app, "KnightSample");
         await start(app, "2026-03-01", "2026-03-03");
         await expect(panel(app).$("output")).toHaveText(
           "Added 1 game to Lichess KnightSample 2.",
         );
+        await showMyGames(app);
         await expect(rows(app)).toBeElementsArrayOfSize(2);
+        await showGamesImport(app, "Lichess");
         expect(readFileSync(knight)).toEqual(removed);
         expect(saved("databases.json")).toEqual([secondKnight, rook].sort());
         expect(saved("lichess-collections.json")).toEqual({

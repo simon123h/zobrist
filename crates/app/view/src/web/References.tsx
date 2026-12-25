@@ -4,7 +4,8 @@ import {
   ChevronRight,
   NotebookPen,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { ReadOnlyBoard } from "../board/Board";
 import {
   GameNavigation,
@@ -13,6 +14,7 @@ import {
   moveSteps,
   PlayerBoard,
 } from "../board/PlayerBoard";
+import { RecordActivity } from "../controls/activityEvents";
 import {
   CloudCatalog,
   CloudCredit,
@@ -85,6 +87,8 @@ export function References({
   const [opened, setOpened] = useState<OpenGame>();
   const [flipped, setFlipped] = useState(false);
   const [followed, setFollowed] = useState({ boardFen, search });
+  const [left, setLeft] = useState({ panel: 0, page: 0 });
+  const panel = useRef<HTMLElement>(null);
   const board = useRef<HTMLElement>(null);
   // The explored line, its matches and the open game all belong to one search of one position.
   if (followed.boardFen !== boardFen || followed.search !== search) {
@@ -99,6 +103,8 @@ export function References({
   const query = JSON.stringify([source, page, target]);
   const matches = found?.query === query ? found.matches : undefined;
   const answered = matches !== undefined;
+  const record = use(RecordActivity);
+  const recorded = useRef<Props["search"]>(undefined);
   useEffect(() => {
     if (!shown || !source || !target || answered) return;
     const controller = new AbortController();
@@ -106,7 +112,17 @@ export function References({
     setError("");
     api.position(source, page, target, signal).then(
       (result) => {
-        if (!signal.aborted) setFound({ query, matches: result });
+        if (signal.aborted) return;
+        setFound({ query, matches: result });
+        // Only the search that the player started. One entry for each position after it would show
+        // when somebody moves.
+        if (recorded.current === search) return;
+        recorded.current = search;
+        record({
+          kind: "searched",
+          place: "position",
+          found: result.total > 0,
+        });
       },
       (error) => {
         if (signal.aborted) return;
@@ -117,7 +133,18 @@ export function References({
       },
     );
     return () => controller.abort();
-  }, [api, source, page, target, query, retry, shown, answered, search]);
+  }, [
+    api,
+    source,
+    page,
+    target,
+    query,
+    retry,
+    shown,
+    answered,
+    search,
+    record,
+  ]);
   // Going back to the matches or asking for another game leaves this request behind, so a late
   // answer never replaces what the player chose since.
   useEffect(() => {
@@ -177,8 +204,24 @@ export function References({
   }
 
   function open(row: Match) {
+    // The matches are out of view while a game is open, so only their list has a place to keep.
+    if (!opened && panel.current)
+      setLeft({ panel: panel.current.scrollTop, page: window.scrollY });
     setError("");
     setWanted(row);
+  }
+
+  function backToMatches() {
+    // The list needs its height back before anything can scroll to its place.
+    flushSync(() => {
+      setOpened(undefined);
+      setWanted(undefined);
+      setError("");
+    });
+    if (!panel.current) return;
+    panel.current.scrollTop = left.panel;
+    // On a phone the page scrolls instead of the panel.
+    window.scrollTo(0, left.page);
   }
 
   const opening = wanted !== undefined;
@@ -198,7 +241,7 @@ export function References({
   }
 
   return (
-    <section className="cloudPane" aria-label="Zobrist Cloud">
+    <section ref={panel} className="cloudPane" aria-label="Zobrist Cloud">
       <section ref={board} className="board panel" aria-label="Position">
         <div className="bar">
           {opened ? (
@@ -206,11 +249,7 @@ export function References({
               <IconButton
                 name="Back to matches"
                 icon={ArrowLeft}
-                onClick={() => {
-                  setOpened(undefined);
-                  setWanted(undefined);
-                  setError("");
-                }}
+                onClick={backToMatches}
               />
               {listed >= 0 && (
                 <GameNavigation
@@ -240,8 +279,6 @@ export function References({
         <div
           data-current={!opened && line.length === 0 ? true : undefined}
           className="diagram"
-          data-piece-set="cburnett"
-          data-board-palette="fjord"
         >
           {fen && (
             <PlayerBoard
@@ -308,9 +345,12 @@ export function References({
             <button
               type="button"
               className="primary"
-              onClick={() => analyze(opened.game, opened.ply)}
+              onClick={() => {
+                record({ kind: "clicked", button: "analyse-game" });
+                analyze(opened.game, opened.ply);
+              }}
             >
-              <NotebookPen /> Analyze game
+              <NotebookPen /> Analyse game
             </button>
           </div>
           {error && (

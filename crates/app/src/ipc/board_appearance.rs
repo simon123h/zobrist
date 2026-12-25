@@ -19,10 +19,20 @@ pub struct BoardAppearance {
     /// Scale of the artwork relative to a square, in percent.
     #[serde(default = "original_piece_size")]
     piece_size: u8,
+    /// Whether each board shows the repertoire moves until the player decides otherwise there.
+    #[serde(default = "marked_from_the_start")]
+    mark_repertoire: bool,
+    /// Which moves of a held piece show on their squares how good they are.
+    #[serde(default)]
+    rated_moves: RatedMoves,
 }
 
 fn original_piece_size() -> u8 {
     100
+}
+
+fn marked_from_the_start() -> bool {
+    true
 }
 
 impl BoardAppearance {
@@ -39,8 +49,20 @@ impl Default for BoardAppearance {
             board_palette: BoardPalette::Azure,
             show_coordinates: true,
             piece_size: original_piece_size(),
+            mark_repertoire: marked_from_the_start(),
+            rated_moves: RatedMoves::default(),
         }
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+enum RatedMoves {
+    None,
+    /// The player chose the repertoire moves already, so these need no grade.
+    #[default]
+    OutsideRepertoire,
+    All,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
@@ -83,26 +105,53 @@ pub enum AppearanceRequest {
     },
 }
 
+const FILE: &str = "settings.json";
+
+fn read(directory: &Path) -> io::Result<BoardAppearance> {
+    let appearance: BoardAppearance = read_list(
+        &directory.join(FILE),
+        "the board settings",
+        "Restore the file from a backup or move it aside, then restart zobrist.",
+        |bytes| Ok(serde_json::from_slice(bytes)?),
+    )?;
+    Ok(appearance.with_valid_size())
+}
+
+/// What the Assistant learns about the board settings. A new setting stays here until it gets a
+/// field.
+#[derive(Serialize)]
+pub(super) struct BoardSetup {
+    piece_set: PieceSet,
+    board_palette: BoardPalette,
+    show_coordinates: bool,
+    piece_size: u8,
+    mark_repertoire: bool,
+    rated_moves: RatedMoves,
+}
+
+pub(super) fn setup(directory: &Path) -> io::Result<BoardSetup> {
+    let settings = read(directory)?;
+    Ok(BoardSetup {
+        piece_set: settings.piece_set,
+        board_palette: settings.board_palette,
+        show_coordinates: settings.show_coordinates,
+        piece_size: settings.piece_size,
+        mark_repertoire: settings.mark_repertoire,
+        rated_moves: settings.rated_moves,
+    })
+}
+
 impl AppearanceRequest {
     /// Answer from the desktop app's local data directory.
     pub fn answer(self, directory: &Path) -> io::Result<Response> {
-        let name = "settings.json";
         match self {
-            Self::GetBoardAppearance => {
-                let appearance: BoardAppearance = read_list(
-                    &directory.join(name),
-                    "the board settings",
-                    "Restore the file from a backup or move it aside, then restart zobrist.",
-                    |bytes| Ok(serde_json::from_slice(bytes)?),
-                )?;
-                Ok(Response::GetBoardAppearance {
-                    appearance: appearance.with_valid_size(),
-                })
-            }
+            Self::GetBoardAppearance => Ok(Response::GetBoardAppearance {
+                appearance: read(directory)?,
+            }),
             Self::SetBoardAppearance { appearance } => {
                 let appearance = appearance.with_valid_size();
                 let _lock = lock_collection(directory, "settings.lock")?;
-                publish_collection(&directory.join(name), &appearance)?;
+                publish_collection(&directory.join(FILE), &appearance)?;
                 Ok(Response::SetBoardAppearance { appearance })
             }
         }
@@ -150,7 +199,8 @@ mod tests {
             "azure", "ocean", "slate", "jade", "walnut", "rose", "lavender",
         ] {
             let choice = json!({
-                "pieceSet":"studio","boardPalette":palette,"showCoordinates":true,"pieceSize":105
+                "pieceSet":"studio","boardPalette":palette,"showCoordinates":true,"pieceSize":105,
+                "markRepertoire":true,"ratedMoves":"outsideRepertoire"
             });
             assert_eq!(
                 ask(
@@ -172,7 +222,8 @@ mod tests {
         let directory = env::temp_dir().join(format!("zobrist-piece-sets-{}", process::id()));
         for set in ["merida", "mpchess", "firi"] {
             let choice = json!({
-                "pieceSet":set,"boardPalette":"fjord","showCoordinates":false,"pieceSize":75
+                "pieceSet":set,"boardPalette":"fjord","showCoordinates":false,"pieceSize":75,
+                "markRepertoire":false,"ratedMoves":"none"
             });
             assert_eq!(
                 ask(
@@ -197,6 +248,8 @@ mod tests {
         fs::write(directory.join("settings.json"), saved.to_string())?;
         saved["pieceSet"] = json!("cburnett");
         saved["pieceSize"] = json!(100);
+        saved["markRepertoire"] = json!(true);
+        saved["ratedMoves"] = json!("outsideRepertoire");
         assert_eq!(
             ask(json!({"type":"GetBoardAppearance"}), &directory)?,
             json!({"type":"GetBoardAppearance","appearance":saved})
@@ -210,8 +263,13 @@ mod tests {
         fs::create_dir(&directory)?;
         let mut saved =
             json!({"pieceSet":"cburnett","boardPalette":"brown","showCoordinates":false});
-        fs::write(directory.join("settings.json"), saved.to_string())?;
+        let mut earlier = saved.clone();
+        earlier["highlightRepertoire"] = json!(false);
+        earlier["liveAnalysis"] = json!(false);
+        fs::write(directory.join("settings.json"), earlier.to_string())?;
         saved["pieceSize"] = json!(100);
+        saved["markRepertoire"] = json!(true);
+        saved["ratedMoves"] = json!("outsideRepertoire");
         assert_eq!(
             ask(json!({"type":"GetBoardAppearance"}), &directory)?,
             json!({"type":"GetBoardAppearance","appearance":saved})
@@ -226,7 +284,7 @@ mod tests {
         for (requested, expected) in [(0, 75), (94, 94), (255, 105)] {
             let mut choice = json!({
                 "pieceSet":"merida","boardPalette":"ocean","showCoordinates":false,
-                "pieceSize":requested
+                "pieceSize":requested,"markRepertoire":true,"ratedMoves":"outsideRepertoire"
             });
             fs::write(directory.join("settings.json"), choice.to_string())?;
             let request = json!({"type":"SetBoardAppearance","appearance":choice});
@@ -252,10 +310,12 @@ mod tests {
         let directory = env::temp_dir().join(format!("zobrist-board-appearance-{}", process::id()));
         let get = json!({"type":"GetBoardAppearance"});
         let defaults = json!({
-            "pieceSet":"cburnett","boardPalette":"azure","showCoordinates":true,"pieceSize":100
+            "pieceSet":"cburnett","boardPalette":"azure","showCoordinates":true,"pieceSize":100,
+            "markRepertoire":true,"ratedMoves":"outsideRepertoire"
         });
         let chosen = json!({
-            "pieceSet":"chessnut","boardPalette":"green","showCoordinates":false,"pieceSize":92
+            "pieceSet":"chessnut","boardPalette":"green","showCoordinates":false,"pieceSize":92,
+            "markRepertoire":false,"ratedMoves":"all"
         });
         assert_eq!(
             ask(get.clone(), &directory)?,

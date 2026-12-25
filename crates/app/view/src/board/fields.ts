@@ -20,14 +20,22 @@ export function takesKeys(target: EventTarget | null) {
 }
 
 // The board keeps focus on a mouse press. A button can also receive a click without a
-// mouse press. In both cases the field must send its text before the action.
+// mouse press. In both cases the field must send its text before the action. A button also gives
+// up the focus to a press on the board, or it would take the keys meant for the move played there.
 export function useLeaveField(focused: boolean) {
   useEffect(() => {
     if (!focused) return;
     const leaveField = (event: MouseEvent) => {
       if (opensGameInBackground(event)) return;
+      const { target } = event;
       const focused = document.activeElement;
-      if (isField(focused) && focused !== event.target) focused.blur();
+      if (
+        focused instanceof HTMLElement &&
+        focused !== target &&
+        (isField(focused) ||
+          (target instanceof Element && target.closest("cg-board")))
+      )
+        focused.blur();
     };
     document.addEventListener("mousedown", leaveField, true);
     document.addEventListener("click", leaveField, true);

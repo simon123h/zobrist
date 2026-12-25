@@ -52,35 +52,55 @@ const KEPT_BYTES: usize = 4 * SUPPORTED_TAG_LINE_LENGTH;
 /// has been handed out. Damage inside the PGN text never ends the reading. The reader buffers
 /// on its own, so pass a `File` directly.
 pub fn read_games<R: Read>(source: R, each: impl FnMut(Entry)) -> io::Result<()> {
-    read_entries(source, each, Input::File)
+    read_entries(source, each, Input::File, usize::MAX)
 }
 
 /// Reads entries like [`read_games`], but requires a final main-line result marker
 /// and stops on malformed tag or comment syntax. Check each entry for move errors.
 pub fn read_complete_games(source: impl Read, each: impl FnMut(Entry)) -> io::Result<()> {
-    read_entries(source, each, Input::Complete)
+    read_entries(source, each, Input::Complete, usize::MAX)
 }
 
 /// Reads a framed PGN export. A damaged tag or comment returns an error even when an
 /// earlier unsupported variant move already supplied the entry's first problem.
 pub fn read_export_record(source: &[u8], each: impl FnMut(Entry)) -> io::Result<()> {
-    read_entries(source, each, Input::Export)
+    read_entries(source, each, Input::Export, usize::MAX)
 }
 
-/// Whether one analysis can be saved without joining two games or accepting a partial game.
+/// The most plies, counting every variation, that one saved analysis may hold.
+const MAX_ANALYSIS_PLIES: usize = 50_000;
+
+/// Whether [`read_single_game`] accepts the source.
 #[must_use]
 pub fn is_single_game(source: &[u8]) -> bool {
-    let mut entries = 0;
+    read_single_game(source).is_some()
+}
+
+/// Reads one analysis. Refuses two games, a partial game, and a game with more than 50,000
+/// plies across its main line and variations, which it stops building at that point.
+#[must_use]
+pub fn read_single_game(source: &[u8]) -> Option<Game> {
+    read_single_game_within(source, MAX_ANALYSIS_PLIES)
+}
+
+fn read_single_game_within(source: &[u8], max_plies: usize) -> Option<Game> {
+    let mut single = None;
     let mut clean = true;
-    let result = read_entries(
+    read_entries(
         source,
-        |entry| {
-            entries += 1;
-            clean &= matches!(entry, Entry::Game { problem: None, .. });
+        |entry| match entry {
+            Entry::Game {
+                game,
+                problem: None,
+                ..
+            } if single.is_none() => single = Some(*game),
+            Entry::Game { .. } | Entry::StrayText { .. } => clean = false,
         },
         Input::Complete,
-    );
-    result.is_ok() && entries == 1 && clean
+        max_plies,
+    )
+    .ok()?;
+    single.filter(|_| clean)
 }
 
 #[derive(Clone, Copy)]
@@ -90,12 +110,19 @@ enum Input {
     Complete,
 }
 
-fn read_entries(source: impl Read, each: impl FnMut(Entry), input: Input) -> io::Result<()> {
+/// Stops building games and returns an error once the source holds more than `max_plies`
+/// moves, counting every variation.
+fn read_entries(
+    source: impl Read,
+    each: impl FnMut(Entry),
+    input: Input,
+    max_plies: usize,
+) -> io::Result<()> {
     let trail = RefCell::new(Trail::default());
     let mut reader = Reader::build(PreparedText::new(source, &trail))
         .set_supported_tag_line_length(SUPPORTED_TAG_LINE_LENGTH)
         .finish();
-    let mut collector = Collector::new(each, &trail);
+    let mut collector = Collector::new(each, &trail, max_plies);
     // pgn-reader tells its place only between two calls, as the bytes it holds unread.
     let place = |reader: &Reader<_>| trail.borrow().handed() - reader.buffer().len() as u64;
     loop {
@@ -110,11 +137,29 @@ fn read_entries(source: impl Read, each: impl FnMut(Entry), input: Input) -> io:
             }
             start = settled;
         }
-        trail.borrow_mut().forget_unread_words_before(start);
-        collector.begin(trail.borrow().start_at(start)?);
-        let end = |reader| trail.borrow().end_before(place(reader));
+        let start_in_source = {
+            let mut trail = trail.borrow_mut();
+            trail.forget_unread_words_before(start);
+            trail.take_skipped_before(start);
+            trail.start_at(start)?
+        };
+        collector.begin(start_in_source);
+        let end = |reader| -> io::Result<EntryEnd> {
+            let place = place(reader);
+            let mut trail = trail.borrow_mut();
+            Ok(EntryEnd {
+                source_offset: trail.end_before(place)?,
+                skips_text: trail.take_skipped_before(place),
+            })
+        };
         match reader.read_game(&mut collector) {
             Ok(Some(())) => {
+                if collector.plies_left.is_none() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "more moves than the ply budget allows",
+                    ));
+                }
                 if matches!(input, Input::Complete)
                     && (collector.result.is_none() || collector.invalid_ending)
                 {
@@ -295,6 +340,10 @@ pub enum Entry {
         /// with only tags that another game follows, and for that other game, because
         /// pgn-reader reads the two as one and gives no place between them.
         range: Option<Range<u64>>,
+        /// Whether the range holds text that the reader skipped without a problem: a comment
+        /// behind `;`, a line that starts with `%`, a tag line without quotes, or a word in the
+        /// moves that is not a move. Always `false` for a game without a range.
+        skips_text: bool,
     },
     /// Text between two games that holds no tag, no move, no comment, and no result marker. It
     /// is not a game.
@@ -418,6 +467,9 @@ struct Collector<'trail, F> {
     holds_more_than_words: bool,
     comment: Vec<u8>,
     start: Start,
+    /// How many more moves the source may hold. `None` once it held one too many, and from
+    /// then on no game grows.
+    plies_left: Option<usize>,
 }
 
 /// Where in the source the entry that is being read starts.
@@ -427,6 +479,12 @@ enum Start {
     At(u64),
     /// The entry follows a game with only tags. pgn-reader read both in one call.
     Unknown,
+}
+
+/// Where the entry that was read ends in the source, and whether pgn-reader skipped text in it.
+struct EntryEnd {
+    source_offset: u64,
+    skips_text: bool,
 }
 
 enum Phase {
@@ -442,7 +500,7 @@ impl Default for Phase {
 }
 
 impl<'trail, F: FnMut(Entry)> Collector<'trail, F> {
-    fn new(each: F, trail: &'trail RefCell<Trail>) -> Collector<'trail, F> {
+    fn new(each: F, trail: &'trail RefCell<Trail>, max_plies: usize) -> Collector<'trail, F> {
         Collector {
             each,
             trail,
@@ -454,6 +512,7 @@ impl<'trail, F: FnMut(Entry)> Collector<'trail, F> {
             holds_more_than_words: false,
             comment: Vec::new(),
             start: Start::Unset,
+            plies_left: Some(max_plies),
         }
     }
 
@@ -465,7 +524,9 @@ impl<'trail, F: FnMut(Entry)> Collector<'trail, F> {
 
     fn unfrozen_builder(&mut self) -> Option<&mut GameBuilder> {
         match &mut self.phase {
-            Phase::Moves(builder) if self.problem.is_none() => Some(builder),
+            Phase::Moves(builder) if self.problem.is_none() && self.plies_left.is_some() => {
+                Some(builder)
+            }
             Phase::Moves(_) | Phase::Tags(..) => None,
         }
     }
@@ -500,7 +561,7 @@ impl<'trail, F: FnMut(Entry)> Collector<'trail, F> {
     /// Sorts damage by phase. pgn-reader reports a tag line longer than its buffer, which happens
     /// only in the tags, and a comment open at the end of the source, which happens only in the
     /// move text. After a skipped tag line the next `read_game` continues the same game.
-    fn recover(&mut self, end: u64) {
+    fn recover(&mut self, end: EntryEnd) {
         match &mut self.phase {
             Phase::Tags(..) => self.record_first_problem(Reason::UnreadableTagLine),
             Phase::Moves(_) => {
@@ -527,16 +588,16 @@ impl<'trail, F: FnMut(Entry)> Collector<'trail, F> {
         self.comment.extend_from_slice(bytes);
     }
 
-    fn finish_game_left_open(&mut self, end: u64) {
+    fn finish_game_left_open(&mut self, end: EntryEnd) {
         if self.problem.is_some() {
             self.finish(Some(end));
         }
     }
 
-    fn finish(&mut self, end: Option<u64>) {
-        let range = match (mem::replace(&mut self.start, Start::Unset), end) {
-            (Start::At(start), Some(end)) => Some(start..end),
-            _ => None,
+    fn finish(&mut self, end: Option<EntryEnd>) {
+        let (range, skips_text) = match (mem::replace(&mut self.start, Start::Unset), end) {
+            (Start::At(start), Some(end)) => (Some(start..end.source_offset), end.skips_text),
+            _ => (None, false),
         };
         let builder = match mem::take(&mut self.phase) {
             Phase::Moves(builder) => *builder,
@@ -568,6 +629,7 @@ impl<'trail, F: FnMut(Entry)> Collector<'trail, F> {
                     game: Box::new(game),
                     problem,
                     range,
+                    skips_text,
                 }
             }
         };
@@ -619,6 +681,7 @@ impl<F: FnMut(Entry)> Visitor for Collector<'_, F> {
 
     fn san(&mut self, _movetext: &mut (), san_plus: SanPlus) -> ControlFlow<()> {
         self.invalid_ending |= self.result.is_some();
+        self.plies_left = self.plies_left.and_then(|left| left.checked_sub(1));
         let is_unread = san_plus.san == UNREAD_MOVE;
         self.holds_more_than_words |= !is_unread;
         let Some(builder) = self.unfrozen_builder() else {
@@ -699,7 +762,7 @@ impl<F: FnMut(Entry)> Visitor for Collector<'_, F> {
     fn end_variation(&mut self, _movetext: &mut ()) -> ControlFlow<()> {
         if let Phase::Moves(builder) = &mut self.phase {
             self.invalid_ending |= !builder.in_variation();
-            if self.problem.is_none() {
+            if self.problem.is_none() && self.plies_left.is_some() {
                 builder.end_variation();
             }
         }
@@ -809,6 +872,8 @@ struct Trail {
     turns: Vec<(u64, u64)>,
     /// The words that [`UNREAD`] stands for, each with its place in the bytes handed out.
     unread_words: VecDeque<(u64, String)>,
+    /// Where pgn-reader skips text, as places in the bytes handed out.
+    skipped: VecDeque<u64>,
 }
 
 impl Trail {
@@ -873,6 +938,24 @@ impl Trail {
     fn next_unread_word(&mut self) -> String {
         let word = self.unread_words.pop_front();
         word.map_or_else(|| UNREAD.to_owned(), |(_, word)| word)
+    }
+
+    /// Notes that pgn-reader will skip text this many bytes behind those handed out so far.
+    fn add_skipped(&mut self, ahead: usize) {
+        // pgn-reader never falls further behind than this. The places before belong to the entry
+        // that it reads now, so one of them is enough and memory stays flat.
+        let passed = self.handed().saturating_sub(KEPT_BYTES as u64);
+        while self.skipped.get(1).is_some_and(|place| *place < passed) {
+            self.skipped.pop_front();
+        }
+        self.skipped.push_back(self.handed() + ahead as u64);
+    }
+
+    /// Forgets the skipped text before a place, and returns whether there was any.
+    fn take_skipped_before(&mut self, handed: u64) -> bool {
+        let count = self.skipped.partition_point(|place| *place < handed);
+        self.skipped.drain(..count);
+        count > 0
     }
 
     /// The source offset behind the last of the first kept bytes that is not white space.
@@ -1005,6 +1088,10 @@ impl<'trail, R: Read> PreparedText<'trail, R> {
             }
             match self.scanner.step(text) {
                 Step::Keep(length) => self.kept += length,
+                Step::KeepSkipped(length) => {
+                    self.trail.borrow_mut().add_skipped(self.kept);
+                    self.kept += length;
+                }
                 Step::Replace(replacement) => self.replacement = Some(replacement),
             }
         }
@@ -1093,5 +1180,40 @@ impl<R: Read> Read for PreparedText<'_, R> {
             trail.hand(b"\n");
             return Ok(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_single_game_within;
+
+    #[test]
+    fn accepts_a_main_line_of_exactly_the_ply_budget_and_rejects_one_ply_more() {
+        let source = b"1. e4 e5 2. Nf3 *";
+        assert!(read_single_game_within(source, 3).is_some());
+        assert!(read_single_game_within(source, 2).is_none());
+    }
+
+    #[test]
+    fn counts_the_plies_of_variations_and_nested_variations_against_the_budget() {
+        let source = b"1. e4 (1. d4 d5 (1... Nf6)) e5 *";
+        assert!(read_single_game_within(source, 5).is_some());
+        assert!(read_single_game_within(source, 4).is_none());
+    }
+
+    #[test]
+    fn counts_no_comment_or_annotation_symbol_against_the_budget() {
+        let source = b"{before} 1. e4 $1 {after} e5 {end} 1-0";
+        assert!(read_single_game_within(source, 2).is_some());
+        assert!(read_single_game_within(source, 1).is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_input_that_fits_the_budget() {
+        assert!(read_single_game_within(b"1. e4 Ke3 *", 100).is_none());
+        assert!(read_single_game_within(b"1. e4 e5", 100).is_none());
+        assert!(read_single_game_within(b"1. e4 * 1. d4 *", 100).is_none());
+        assert!(read_single_game_within(b"1. e4 {open", 100).is_none());
+        assert!(read_single_game_within(b"", 100).is_none());
     }
 }

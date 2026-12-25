@@ -177,7 +177,7 @@ describe("the faces in their tiles", function () {
   /**
    * What is cut off in a tile: a control or a text that comes closer than 8 pixels to a side
    * of the tile, that lies outside the tile or outside the control around it, or that a box
-   * clips at a side, or that lies under the close control of the tile. What scrolls inside
+   * clips at a side, or a control whose middle lies under the handle. What scrolls inside
    * the tile may lie above or below the part that shows, as long as that part is high enough
    * to show it whole.
    */
@@ -187,8 +187,8 @@ describe("the faces in their tiles", function () {
       `const tile = document.querySelector('main section[aria-label="' + arguments[0] + '"]');
       const box = tile.getBoundingClientRect();
       const found = new Set();
-      const close = tile.querySelector('[aria-label="Close ' + arguments[0] + '"]');
-      const corner = close.getBoundingClientRect();
+      const buttons = tile.querySelector('[aria-label="Close ' + arguments[0] + '"]').parentElement;
+      const handle = buttons.firstElementChild.getBoundingClientRect();
       const scrollerOf = (element) => {
         for (let each = element; each && each !== tile; each = each.parentElement)
           if (["auto", "scroll"].includes(getComputedStyle(each).overflowY) && each.localName !== "textarea") return each;
@@ -204,11 +204,11 @@ describe("the faces in their tiles", function () {
           found.add(what + " lies outside the tile");
         if (scroller && scroller.clientHeight < Math.floor(rect.height))
           found.add(what + " is higher than the part that scrolls");
-        const shown = scroller ? scroller.getBoundingClientRect() : box;
-        if (element !== close && !close.contains(element) &&
-            rect.left < corner.right && rect.right > corner.left &&
-            Math.max(rect.top, shown.top) < corner.bottom && Math.min(rect.bottom, shown.bottom) > corner.top)
-          found.add(what + " lies under the close control of the tile");
+        const middle = { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2 };
+        if (!buttons.contains(element) &&
+            middle.x > handle.left && middle.x < handle.right &&
+            middle.y > handle.top && middle.y < handle.bottom)
+          found.add(what + " lies under the handle of the tile");
       };
       for (const control of tile.querySelectorAll("button, textarea, input, select, output, table"))
         check(control.getAttribute("aria-label") ?? control.textContent, control.getBoundingClientRect(), control);
@@ -288,7 +288,6 @@ describe("the faces in their tiles", function () {
     await expect(
       app.$("main:not([hidden]) li").$("span=Default"),
     ).toBeDisplayed();
-    await app.$("header").$("aria/Collapse the icon bar").click();
     await app.$("header").$("aria/New board").click();
   });
 
@@ -298,7 +297,7 @@ describe("the faces in their tiles", function () {
     removeFolder(work);
   });
 
-  it("shows the row of icons at the top of the tile Notation, and the notation follows the board", async () => {
+  it("shows the start of a game in the tile Notation, and the notation follows the board", async () => {
     await expectTiles({ Board: board, Notation: notation }, app);
     expect(
       await tile("Notation", app)
@@ -309,13 +308,6 @@ describe("the faces in their tiles", function () {
             (await button.getText()),
         ),
     ).toEqual([
-      "Save",
-      "Save as new game",
-      "Undo",
-      "Redo",
-      "Promote variation",
-      "Delete variation",
-      "Delete the rest",
       "Open game",
       "Paste PGN / FEN",
       "Board editor",
@@ -323,13 +315,6 @@ describe("the faces in their tiles", function () {
       "Maximize Notation",
       "Close Notation",
     ]);
-    // The row leaves 8 pixels on the left and 5 above each icon.
-    expect(
-      await rectangleOf(
-        'main section[aria-label="Notation"] button[aria-label="Save"]',
-        app,
-      ),
-    ).toEqual({ x: 626, y: 91, width: 28, height: 28 });
     expect(await written()).toEqual([]);
 
     await playOnBoard("e2", "e4", "e4");
@@ -371,8 +356,10 @@ describe("the faces in their tiles", function () {
     const size = await tools.getSize();
     expect(point.x + size.width).toBeLessThanOrEqual(1280);
     expect(point.y + size.height).toBeLessThanOrEqual(800);
-    await expect(tools.$("button:last-child")).toHaveText("Close tile");
-    await expect(tools.$("hr + button:last-child")).toBeEnabled();
+    await expect(tools.$("button:last-child")).toHaveAttribute(
+      "aria-label",
+      "Move times…",
+    );
     await tools.$("aria/Position symbol").click();
     await expect(
       app.$('[role="menu"][aria-label="Position symbol"]'),
@@ -498,6 +485,64 @@ describe("the faces in their tiles", function () {
     await expect(app.$(grip)).not.toExist();
     await app.keys("Escape");
     await expectTiles(beside, app);
+
+    // The lower right of the database is nearest to the edge where the engine stands already.
+    const landing = '[data-moving="Engine"] [aria-hidden] > div:has(> span)';
+    const under = { ...reference, y: 639, height: 155 };
+    const held = await rectangleOf(grip, app);
+    try {
+      nativePointer(
+        ...to(held.x + 10, held.y + 10),
+        "press",
+        "1",
+        ...to(1100, 700),
+      );
+      await expect(app.$(landing)).toBeDisplayed();
+      expect(await rectangleOf(landing, app)).toEqual(beside.Engine);
+      nativePointer(...to(880, 660));
+      await app.waitUntil(async () =>
+        isDeepStrictEqual(await rectangleOf(landing, app), under),
+      );
+      await expectTiles(beside, app);
+    } finally {
+      nativePointer("release", "1");
+    }
+    await expectTiles(
+      {
+        Board: board,
+        Notation: upper,
+        Database: { ...reference, height: 155 },
+        Engine: under,
+      },
+      app,
+    );
+
+    // Through its own tile down to the edge of the page.
+    const lower = await rectangleOf(grip, app);
+    const spanning = { x: 54, y: 643, width: 1220, height: 151 };
+    try {
+      nativePointer(
+        ...to(lower.x + 10, lower.y + 10),
+        "press",
+        "1",
+        ...to(1100, 700),
+        ...to(1100, 790),
+      );
+      await app.waitUntil(async () =>
+        isDeepStrictEqual(await rectangleOf(landing, app), spanning),
+      );
+    } finally {
+      nativePointer("release", "1");
+    }
+    await expectTiles(
+      {
+        Board: { ...board, height: 551 },
+        Notation: { ...notation, height: 300 },
+        Database: { ...reference, y: 392, height: 245 },
+        Engine: spanning,
+      },
+      app,
+    );
     await expectWritten(["e4", "[e5]"]);
     await choose("Layout", "Arrange automatically", app);
     await expectTiles(initial, app);
@@ -574,25 +619,6 @@ describe("the faces in their tiles", function () {
     await expectTiles({ Board: board, Notation: notation }, app);
   });
 
-  it("leaves a manually added copy of the same program running", async () => {
-    await app.$('main [aria-label="Start engine analysis"]').click();
-    await expect(tile("Engine", app).$("h2")).toHaveText("Engine A");
-    const original = enginePid();
-    await choose("Engine options", "Add engine tile", app);
-    const extra = tile("Engine 2", app);
-    await expect(extra.$("h2")).toHaveText("Engine A");
-    const other = enginePid();
-    expect(other).not.toBe(original);
-    await app.$('main [aria-label="Stop engine analysis"]').click();
-    await expectExit(original);
-    await expect(tile("Engine", app)).not.toExist();
-    await expectAlive(other);
-    await expect(extra.$("aria/Stop engine")).toBeEnabled();
-    await extra.$("aria/Close Engine 2").click();
-    await expectExit(other);
-    await expectTiles({ Board: board, Notation: notation }, app);
-  });
-
   it("puts the comments directly under the notation with 22 percent of the height of both, and a comment shows in the notation", async () => {
     await choose("View", "Comments", app);
 
@@ -623,7 +649,7 @@ describe("the faces in their tiles", function () {
     for (const name of ["Database", "Database 2"]) {
       await expect(tile(name, app).$("p")).toBeDisplayed();
       await expect(tile(name, app).$("p")).toHaveText(
-        "Add a collection or import a PGN in Files.",
+        "Add a database or import a PGN in Files.",
       );
     }
   });
@@ -642,9 +668,9 @@ describe("the faces in their tiles", function () {
       app,
     );
     const tablebase = tile("Endgame tablebase", app);
-    await expect(tablebase.$("button=Ask Lichess")).toBeDisabled();
+    await expect(tablebase.$("button=Ask Lichess")).toBeEnabled();
     await expect(tablebase.$("span")).toHaveText(
-      "This lookup supports at most 7 pieces (32 on the board).",
+      "Sends each position with up to 7 pieces to the Lichess endgame tablebase until you stop it.",
     );
     await app.saveScreenshot(`${screenshots}/tile-faces-seven.png`);
   });
@@ -715,11 +741,7 @@ describe("the faces in their tiles", function () {
     await expectWhole("Notation", "notation");
   });
 
-  it("scrolls a long notation inside its tile under the row of icons, and the page does not scroll", async () => {
-    const save =
-      'main section[aria-label="Notation"] button[aria-label="Save"]';
-    const icons = await rectangleOf(save, app);
-
+  it("scrolls a long notation inside its tile, and the page does not scroll", async () => {
     for (let round = 2; round <= 6; round += 1) {
       await playOnBoard("g1", "f3", "Nf3");
       await playOnBoard("b8", "c6", "Nc6");
@@ -728,7 +750,6 @@ describe("the faces in their tiles", function () {
     }
 
     await expectTiles(arranged, app);
-    expect(await rectangleOf(save, app)).toEqual(icons);
     const scroll = await inWindow<Record<string, number>>(
       app,
       `const tile = document.querySelector('main section[aria-label="Notation"]');
@@ -779,7 +800,9 @@ describe("the faces in their tiles", function () {
 
     await expect(app.$("main aside").$("aria/FEN")).toBeDisplayed();
     await expect(
-      app.$("main:not([hidden]) > div > div > cg-board, main cg-board"),
+      app.$(
+        "main:not([hidden]) > div > div > cg-board, main[data-game] cg-board",
+      ),
     ).toBeDisplayed();
     expect(await tiles(app)).toEqual({});
     await expect(

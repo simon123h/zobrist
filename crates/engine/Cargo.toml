@@ -11,5 +11,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
 shakmaty = "0.30.2"
-zobrist-core = { path = "../core", version = "0.4.0" }
+zobrist-core = { path = "../core", version = "0.5.0" }
+
+[dev-dependencies]
+serde_json = "1.0.154"
+
+# A phone lets no app start another program, so there the engine is a part of the app.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+zobrist-stockfish = { path = "../stockfish", version = "0.5.0" }

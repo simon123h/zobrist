@@ -114,7 +114,7 @@ test("both Lichess references open without a local collection and stay independe
     .mockReturnValueOnce(online);
   expect(
     actions("Database options", { addReference }).map(({ name }) => name),
-  ).toEqual(["Choose comparison sources…", "Add a collection in Files"]);
+  ).toEqual(["Choose comparison sources…", "Add a database in Files"]);
   for (const source of ["Masters", "Online"]) {
     const action = lichess({ addReference }, source);
     expect(action.disabled).toBe(false);
@@ -128,6 +128,9 @@ test("both Lichess references open without a local collection and stay independe
 
   const table = render(masters, found);
   expect(table).toContain('aria-label="Lichess Masters"');
+  // The bar above the board chooses the source, so the tile only names it.
+  expect(table).toContain(">Lichess Masters</strong>");
+  expect(table).not.toContain("<select");
   expect(table).toContain('aria-label="Play e4"');
   expect(table).toContain(
     'title="50.0% of games at this position"><button type="button" aria-label="Show examples after e4">1,000',
@@ -138,7 +141,7 @@ test("both Lichess references open without a local collection and stay independe
   expect(table).toContain("2,000");
   expect(table).toContain('aria-label="Games" aria-pressed="false"');
   expect(
-    render(online, { type: "Refused", reason: "Connect Lichess in User." }),
+    render(online, { type: "Refused", reason: "Lichess is busy." }),
   ).toContain("Retry");
   expect(
     render(online, {
@@ -148,6 +151,20 @@ test("both Lichess references open without a local collection and stay independe
       moves: [],
     }),
   ).toContain("No games match this position.");
+});
+
+test("a player without a usable Lichess connection gets a way to sign in, not Retry", () => {
+  const face = {};
+  positionSearch(face).setExplorer("Masters");
+  const missing = render(face, { type: "SignInNeeded", expired: false });
+  expect(missing).toContain("Sign in with Lichess</button>");
+  expect(missing).toContain("This also lets Zobrist read your studies.");
+  expect(missing).not.toContain("Retry");
+  // A new sign-in needs the old connection out of the way, which only User can do.
+  const expired = render(face, { type: "SignInNeeded", expired: true });
+  expect(expired).toContain("Open User</button>");
+  expect(expired).not.toContain("Sign in with Lichess");
+  expect(expired).not.toContain("Retry");
 });
 
 test("repeating a Lichess action reveals its open pane and keeps the filters", () => {
@@ -180,7 +197,7 @@ test("repeating a Lichess action reveals its open pane and keeps the filters", (
   expect(positionSearch(compared.tile).comparing()).toEqual(["lichess:Online"]);
 });
 
-test("Moves shows a few sample games from the same answer and opens one by its id", () => {
+test("Moves shows the sample games from the same answer and opens one by its id", () => {
   ask.mockReset().mockResolvedValue({
     answer: { type: "Refused", reason: "Lichess is busy." },
   });
@@ -206,9 +223,11 @@ test("Moves shows a few sample games from the same answer and opens one by its i
   expect(pane.indexOf('aria-label="Lichess continuations"')).toBeLessThan(
     pane.indexOf('aria-label="Lichess sample games"'),
   );
-  expect(pane).toContain("Sample · 5 of 8 games");
-  expect(pane).toContain("Ada 5");
-  expect(pane).not.toContain("Ada 6");
+  expect(pane).toContain("Sample · 8 games");
+  expect(pane).toContain("Ada 8");
+  expect(pane.indexOf('aria-label="Resize moves and games"')).toBeLessThan(
+    pane.indexOf('aria-label="Lichess sample games"'),
+  );
   expect(ask).not.toHaveBeenCalled();
 
   gameLine.mock.calls[1]?.[0].open(false);

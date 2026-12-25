@@ -61,6 +61,18 @@ const {
   notice,
 } = styles;
 
+/** Polling rests while the window is hidden. */
+export function useVisible() {
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const update = () => setVisible(!document.hidden);
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
+}
+
 function useBroadcast<T extends { error: string | null }>(
   key: string | undefined,
   request: () => Promise<T>,
@@ -242,7 +254,6 @@ export function EventsPage({
   app: PageApp;
   active?: boolean;
 }) {
-  const [visible, setVisible] = useState(true);
   const [events, setEvents] = useState<BroadcastEvent[]>();
   const [selection, select] = useState<Selection>("Live");
   const [schedule, setSchedule] = useState<{
@@ -264,7 +275,7 @@ export function EventsPage({
   const [revision, refresh] = useState(0);
   const strip = useRef<HTMLFieldSetElement>(null);
   const searching = !!search.trim();
-  const running = active && visible;
+  const running = useVisible() && active;
   const { live, tabs, event } = selectBroadcast(events ?? [], selection);
   const options =
     event && schedule?.eventId === event.id ? schedule.rounds : [];
@@ -279,12 +290,6 @@ export function EventsPage({
   const loadEvent = searching ? queue[0] : event;
   const loadRound = searching ? queue[0]?.round : round;
 
-  useEffect(() => {
-    const update = () => setVisible(!document.hidden);
-    update();
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
   useLayoutEffect(() => {
     if (active && !searching && event?.id)
       strip.current

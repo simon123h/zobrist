@@ -1,0 +1,25 @@
+[package]
+name = "zobrist-browser"
+description = "Keeps the open games and talks to a chess engine in the player's browser. Compiled to WebAssembly for the web client."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+ruzstd = "0.9.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+shakmaty = "0.30.2"
+# The wasm-bindgen program that writes the JavaScript side has to be this very version.
+wasm-bindgen = "=0.2.130"
+zobrist-board = { path = "../board", version = "0.5.0" }
+zobrist-core = { path = "../core", version = "0.5.0" }
+zobrist-engine = { path = "../engine", version = "0.5.0" }

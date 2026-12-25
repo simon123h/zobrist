@@ -7,15 +7,16 @@ import type { LegalMove } from "./LegalMove";
 import type { MoveSquares } from "./MoveSquares";
 import type { MoveSymbol } from "./MoveSymbol";
 import type { NotationMove } from "./NotationMove";
+import type { OpeningName } from "./OpeningName";
 import type { PositionSymbol } from "./PositionSymbol";
 import type { RecordedClock } from "./RecordedClock";
 import type { Side } from "./Side";
 import type { Tag } from "./Tag";
 
 /**
- * Everything the view draws for one game, taken from the same editor position.
+ * Everything the view draws for one open game, with its place in a file or a database.
  */
-export type GamePicture = { revision: number, editRevision: number, tablebaseUnavailableReason: string | null, tags: Array<Tag>, result: GameResult, fen: string, turn: Side, inCheck: boolean, legalMoves: Array<LegalMove>, comment: string, canUndo: boolean, canRedo: boolean, 
+export type GamePicture = { revision: number, tablebaseUnavailableReason: string | null, 
 /**
  * A loaded copy can be saved to a PGN even before the first edit.
  */
@@ -23,7 +24,31 @@ canSaveCopy?: boolean,
 /**
  * The native source, kept separate from writable PGN bindings.
  */
-database?: string, startComments: Array<string>, place: Array<number>, notation: Array<NotationMove>, inVariation: boolean, hasNextMove: boolean, lastMove: MoveSquares | null, moveSymbol: MoveSymbol | null, positionSymbol: PositionSymbol | null, evaluation?: string, clock?: RecordedClock, elapsed?: RecordedClock, previousClock?: RecordedClock, previousElapsed?: RecordedClock, squares: Array<ColoredSquare>, arrows: Array<Arrow>, 
+database?: string, 
+/**
+ * The game's number in that database, where a save writes it back.
+ */
+databaseNumber?: number, editRevision: number, tags: Array<Tag>, result: GameResult, fen: string, turn: Side, inCheck: boolean, legalMoves: Array<LegalMove>, 
+/**
+ * The opening on the board, or the last one before the moves left the known names.
+ */
+opening?: OpeningName, 
+/**
+ * The comment at the place, without the values that the view shows on their own.
+ */
+comment: string, 
+/**
+ * Whether an edit can be taken back.
+ */
+canUndo: boolean, 
+/**
+ * Whether an edit that was taken back can return.
+ */
+canRedo: boolean, 
+/**
+ * The texts of a game without moves.
+ */
+startComments: Array<string>, place: Array<number>, notation: Array<NotationMove>, inVariation: boolean, hasNextMove: boolean, lastMove: MoveSquares | null, moveSymbol: MoveSymbol | null, positionSymbol: PositionSymbol | null, evaluation?: string, clock?: RecordedClock, elapsed?: RecordedClock, previousClock?: RecordedClock, previousElapsed?: RecordedClock, squares: Array<ColoredSquare>, arrows: Array<Arrow>, 
 /**
  * Where the game came from. A game that was never in a file has none.
  */

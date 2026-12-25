@@ -30,7 +30,8 @@
 
 .headline,
 .headline span,
-.context {
+.context,
+.openingOnBoard {
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -48,6 +49,21 @@
   color: var(--analysis-muted);
   font-size: var(--analysis-subtitle-size);
   margin-top: var(--move-gap);
+}
+
+.openingOnBoard {
+  margin: var(--move-gap) 0 0;
+  font-size: var(--analysis-subtitle-size);
+}
+
+.openingOnBoard:first-child {
+  margin-top: 0;
+}
+
+.openingOnBoard strong {
+  color: var(--analysis-accent);
+  font-weight: var(--analysis-main-weight);
+  font-variant-numeric: tabular-nums;
 }
 
 .empty {
@@ -210,15 +226,22 @@
   margin-top: 0;
 }
 
-.notation > li:first-child > .comment[data-paragraph]:has(+ .step) {
-  padding-bottom: var(--analysis-label-gap);
-  border-bottom: var(--analysis-hairline) solid var(--analysis-line);
-}
-
 .comment[data-editable]:hover {
   background-color: var(--analysis-tint);
   border-radius: var(--move-corner-radius);
   cursor: text;
+}
+
+.citation {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .commentTools {
@@ -341,9 +364,18 @@
 
 .timeFields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--game-data-gap);
   margin-top: var(--list-gap-above);
+}
+
+.quickTimes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--move-gap);
+}
+
+.quickTimes [aria-pressed="true"] {
+  background: var(--current-entry-background-color);
 }
 
 .timeFields input {
@@ -361,25 +393,6 @@
 @container tile (min-width: 0) {
   .heading {
     padding: var(--tile-notation-padding);
-    padding-right: calc(
-      var(--tile-text-margin) +
-      var(--notation-actions-room, 0px)
-    );
-  }
-  .recordedValues:not(.heading + .recordedValues),
-  .empty {
-    padding-right: var(--notation-actions-room, 0px);
-  }
-  .notationScroller:not(
-      .heading + .notationScroller,
-      .recordedValues + .notationScroller,
-      .commentTools + .notationScroller
-    )
-    > .notation:first-child::before {
-    content: "";
-    float: right;
-    width: var(--notation-actions-room, 0px);
-    height: var(--player-control-width);
   }
   .notationScroller {
     margin-bottom: var(--tile-scroll-end);
@@ -402,7 +415,8 @@
   .heading {
     padding-block: var(--tab-strip-gap);
   }
-  .context {
+  .context,
+  .headline ~ .openingOnBoard {
     display: none;
   }
   .notationScroller {

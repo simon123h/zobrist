@@ -29,7 +29,7 @@ import { pick } from "./file-picker";
 import { nativeKey } from "./native-key";
 import { nativeClick, nativePointer } from "./native-pointer";
 import { removeFolder } from "./remove-folder";
-import { tile, tiles } from "./tiles";
+import { boardAction, tile, tiles } from "./tiles";
 
 const target = fileURLToPath(new URL("../../../../target", import.meta.url));
 const fixture = fileURLToPath(
@@ -56,7 +56,11 @@ async function expectLibrary(app: WebdriverIO.Browser) {
 
 async function clickGameRow(app: WebdriverIO.Browser, white: string) {
   await expect(app.$("main:not([hidden]) table")).toBeDisplayed();
-  await app.$("main:not([hidden]) table").$(`td=${white}`).click();
+  await nativeClick(
+    app,
+    app.$("main:not([hidden]) table").$(`td=${white}`),
+    "double",
+  );
 }
 
 async function openGameTwo(
@@ -281,7 +285,7 @@ describe("boards after quitting and starting zobrist", function () {
         await expectMove(app, "e4");
         await expect(
           app.$('main hr[aria-label="Resize tile widths"]'),
-        ).toHaveAttribute("aria-valuenow", "485");
+        ).toHaveAttribute("aria-valuenow", "558");
         expect(Object.keys(await tiles(app))).toEqual(["Board", "Notation"]);
         await expect(tile("Board", app).$("cg-board")).toBeDisplayed();
         await expect(tile("Notation", app).$("ol [aria-current]")).toHaveText(
@@ -580,7 +584,7 @@ describe("boards after quitting and starting zobrist", function () {
       await showBoardTile("Comments", app);
       await expectMove(app, "Qh4#");
       await expect(comment(app)).toHaveValue("Final move");
-      await app.$("main section[aria-label=Notation]").$("aria/Save").click();
+      await boardAction("Save", app).click();
       await expect(selected(app).$("span:empty")).not.toExist();
       expect(readFileSync(file)).toEqual(
         Buffer.from(
@@ -631,7 +635,7 @@ describe("boards after quitting and starting zobrist", function () {
       );
       expect(await app.closeWindow()).toEqual(["main"]);
       await expect(app.$('[role="alert"]')).toHaveText(
-        expect.stringContaining("Cannot save your boards before quitting."),
+        expect.stringContaining("Could not save your boards before quitting."),
       );
       await addComment(app);
       rmdirSync(blocked);
@@ -643,7 +647,7 @@ describe("boards after quitting and starting zobrist", function () {
     writeFileSync(file, outside);
     await withDesktopApp(work, async (app) => {
       await expectText(() => selected(app), "Gamma - Delta");
-      await app.$("main section[aria-label=Notation]").$("aria/Save").click();
+      await boardAction("Save", app).click();
       await expect(app.$('main:not([hidden]) > [role="alert"]')).toHaveText(
         "The file changed since this game was opened. Save it as a new game.",
       );

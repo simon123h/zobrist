@@ -796,6 +796,79 @@ fn known_limit_a_word_that_does_not_look_like_a_move_is_skipped_without_a_report
 }
 
 #[test]
+fn tells_which_games_hold_text_that_the_reader_skipped() {
+    let cases: [(&[u8], &[bool]); 14] = [
+        (b"1. e4 ; the best move\ne5 *\n\n1. d4 *\n", &[true, false]),
+        (
+            b"1. d4 *\n\n1. e4 e5\n% a line of a program\n2. Nf3 *\n",
+            &[false, true],
+        ),
+        (
+            b"[White \"A\"]\n% a line of a program\n[Black \"B\"]\n\n1. e4 *\n",
+            &[true],
+        ),
+        (b"[White \"A\"]\n[Round 3]\n\n1. e4 *\n", &[true]),
+        (b"1. e4 e5 2. Nf3 N *\n", &[true]),
+        (b"1. e4 e5 +- *\n", &[true]),
+        (b"1. e4 averyveryverylongwordthatisnotamove *\n", &[true]),
+        (b"1. e4 $ e5 $300 *\n", &[true]),
+        (b"1. e4 (1. d4 ; solid\n) *\n", &[true]),
+        // Text between two games stays in the file when one of them is replaced.
+        (
+            b"% first\n1. e4 *\n\n% second\n\n1. d4 *\n",
+            &[false, false],
+        ),
+        (
+            b"1. e4! $14 {a ; b % c} e5?! (1... c5 $255) 1/2-1/2\n",
+            &[false],
+        ),
+        (
+            b"1. e2-e4 \xe2\x99\x9ef6 2. e5 d5 3. exd6 e.p. -- 1-0\n",
+            &[false],
+        ),
+        (
+            b"[White \"A\"]\n[Annotator \"; N +-\"]\n\n{; N +-} *\n",
+            &[false],
+        ),
+        (
+            b"[White \"A\"]\n\n[White \"B\"]\n\n1. e4 ; the best move\n*\n",
+            &[false, false],
+        ),
+    ];
+    for (source, expected) in cases {
+        let skips: Vec<bool> = read(source)
+            .unwrap()
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Game { skips_text, .. } => Some(skips_text),
+                Entry::StrayText { .. } => None,
+            })
+            .collect();
+        assert_eq!(skips, expected, "{}", String::from_utf8_lossy(source));
+    }
+}
+
+#[test]
+fn tells_skipped_text_in_the_right_one_of_many_games_much_longer_than_the_buffers() {
+    let noted = "; the best move\n".repeat(100_000);
+    let source = format!("1. d4 *\n\n1. e4 {noted}e5 *\n\n1. c4 *\n");
+    let skips: Vec<bool> = read(source.as_bytes())
+        .unwrap()
+        .into_iter()
+        .map(|entry| {
+            matches!(
+                entry,
+                Entry::Game {
+                    skips_text: true,
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(skips, [false, true, false]);
+}
+
+#[test]
 fn reports_the_illegal_move_of_damaged_pgn_and_keeps_every_game() {
     let entries = read(DAMAGED).unwrap();
 
@@ -1629,4 +1702,15 @@ fn refuses_tags_that_would_change_or_split_a_built_game() {
             io::ErrorKind::InvalidData
         );
     }
+}
+
+#[test]
+fn accepts_one_complete_game_with_variations_and_comments_as_an_analysis() {
+    assert!(pgn::is_single_game(
+        b"[Event \"Analysis\"]\n\n1. e4 {best} (1. d4 d5 (1... Nf6)) e5 $1 2. Nf3 1/2-1/2\n"
+    ));
+    assert!(!pgn::is_single_game(b"1. e4 Ke3 *"));
+    assert!(!pgn::is_single_game(b"1. e4 e5"));
+    assert!(!pgn::is_single_game(b"1. e4 * 1. d4 *"));
+    assert!(!pgn::is_single_game(b"1. e4 {open"));
 }

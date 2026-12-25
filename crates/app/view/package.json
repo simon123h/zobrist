@@ -8,7 +8,10 @@
   },
   "scripts": {
     "build": "vite build",
-    "build:web": "vite build --config vite.web.config.ts",
+    "build:rust": "cargo build --locked --release --package zobrist-browser --target wasm32-unknown-unknown --target-dir ../../../target && wasm-bindgen --target web --out-dir src/web/rust ../../../target/wasm32-unknown-unknown/release/zobrist_browser.wasm",
+    "build:web": "pnpm run build:rust && vite build --config vite.web.config.ts",
+    "build:phone": "vite build --config vite.phone.config.ts",
+    "build:extension": "vite build --config vite.extension.config.ts",
     "lint": "biome ci --error-on-warnings",
     "typecheck": "tsc && tsc --project e2e",
     "test": "vitest run",

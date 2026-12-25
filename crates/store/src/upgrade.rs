@@ -1,4 +1,9 @@
-//! Writes a collection of format version 1 again in the current format.
+//! Writes a collection of an earlier format version again in the current format.
+//!
+//! # File format, version 2
+//!
+//! Zobrist wrote these files from version 0.4.0 on. Only their indexes differ from the current
+//! format. They have no ratings, codes, texts and orders, and their footer does not name these.
 //!
 //! # File format, version 1
 //!
@@ -20,16 +25,18 @@
 //! | 6 Tags | For each game, a `u64` tag count followed by that many (`u64` name index, `u64` value index) pairs in tag order. |
 //! | 7 Annotations | As in the current format, with strings as above. |
 
+use std::fs::File;
 use std::io::{self, BufRead, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use crc32fast::Hasher;
 
 use crate::codec::{self, ANNOTATED, CHESS_960, Encoder, RESULT, START, damaged, write_number};
 use crate::compose::Replacement;
-use crate::storage::{ANNOTATIONS, GAMES, MOVES, NAMES, Source, VALUES};
+use crate::storage::{ANNOTATIONS, GAMES, MOVES, NAMES, Place, Source, State, VALUES};
 use crate::writer::Growth;
-use crate::{MAGIC, OpenError, PendingWrite, VERSION, read_bytes};
+use crate::{Database, MAGIC, OpenError, PendingWrite, VERSION, read_bytes};
 
 const FIRST_PART: u64 = 20;
 const TABLE: usize = 7 * 24;
@@ -43,9 +50,40 @@ pub fn upgrade_database(path: &Path, task: &PendingWrite) -> io::Result<()> {
     let path = std::path::absolute(path)?;
     let (replacement, file) = Replacement::of(&path, task)?;
     let source = Source::new(replacement.source.try_clone()?);
-    let Some(parts) = parts(&source).map_err(io::Error::other)? else {
-        return Ok(());
+    let (growth, count) = match version(&source).map_err(io::Error::other)? {
+        VERSION => return Ok(()),
+        2 => {
+            let earlier = without_index(source).map_err(io::Error::other)?;
+            let growth = Growth::rewrite(&earlier, None, file, task)?;
+            (growth, earlier.game_count())
+        }
+        _ => copy_parts(parts(&source).map_err(io::Error::other)?, file)?,
     };
+    let written = growth.finish(&path, task)?;
+    written.replay(task)?;
+    if written.game_count() != count {
+        return Err(damaged());
+    }
+    let synced = replacement.publish(&path, written, task, |_| Ok(()))?;
+    synced.map_or(Ok(()), Err)
+}
+
+/// Opens a collection of version 2 as if it had no index.
+fn without_index(source: Source) -> Result<Database, OpenError> {
+    let place = Place::newest(&source, 2)?;
+    let mut state = State::read(&source, place)?;
+    state.indexes.clear();
+    Ok(Database {
+        source: Arc::new(source),
+        place,
+        state: Arc::new(state),
+        indexes: Arc::default(),
+        index: None,
+    })
+}
+
+/// Copies the games of version 1. Returns also their number.
+fn copy_parts(parts: [Part<'_>; 7], file: File) -> io::Result<(Growth, u64)> {
     let [
         mut games,
         mut moves,
@@ -101,19 +139,12 @@ pub fn upgrade_database(path: &Path, task: &PendingWrite) -> io::Result<()> {
     }
     values.check_end()?;
     growth.encoder = Encoder::new(Vec::new(), value_count);
-
-    let written = growth.finish(&path, task)?;
-    written.replay(task)?;
-    if written.game_count() != count {
-        return Err(damaged());
-    }
-    let synced = replacement.publish(&path, written, task, |_| Ok(()))?;
-    synced.map_or(Ok(()), Err)
+    Ok((growth, count))
 }
 
-/// Finds the seven parts, or none if the file already has the current version.
-fn parts(source: &Source) -> Result<Option<[Part<'_>; 7]>, OpenError> {
-    let mut header = [0; 20];
+/// The format version of a collection that can be upgraded or has the current version.
+fn version(source: &Source) -> Result<u32, OpenError> {
+    let mut header = [0; 12];
     match source.read(&mut header, 0) {
         Ok(()) if header.starts_with(MAGIC) => {}
         Err(error) if error.kind() != io::ErrorKind::UnexpectedEof => {
@@ -123,21 +154,24 @@ fn parts(source: &Source) -> Result<Option<[Part<'_>; 7]>, OpenError> {
     }
     let mut header = &header[MAGIC.len()..];
     match u32::from_le_bytes(read_bytes(&mut header)?) {
-        1 => {}
-        VERSION => return Ok(None),
-        found => {
-            return Err(OpenError::Version {
-                found,
-                expected: VERSION,
-            });
-        }
+        found @ 1..=VERSION => Ok(found),
+        found => Err(OpenError::Version {
+            found,
+            expected: VERSION,
+        }),
     }
+}
+
+/// Finds the seven parts of a collection of version 1.
+fn parts(source: &Source) -> Result<[Part<'_>; 7], OpenError> {
     let end = source.file.metadata()?.len();
     let table_offset = end
         .checked_sub(TABLE as u64 + 4)
         .filter(|offset| *offset >= FIRST_PART)
         .ok_or(OpenError::Damaged)?;
-    if u64::from_le_bytes(read_bytes(&mut header)?) != end - 12 {
+    let mut length = [0; 8];
+    source.read(&mut length, 12)?;
+    if u64::from_le_bytes(length) != end - 12 {
         return Err(OpenError::Damaged);
     }
     let mut table = [0; TABLE + 4];
@@ -172,7 +206,7 @@ fn parts(source: &Source) -> Result<Option<[Part<'_>; 7]>, OpenError> {
     if next != table_offset || !found[0].left.is_multiple_of(GAME_WIDTH) {
         return Err(OpenError::Damaged);
     }
-    Ok(Some(found))
+    Ok(found)
 }
 
 /// Reads one part from its start to its end, and compares its checksum there.

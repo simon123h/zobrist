@@ -10,11 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shakmaty::Color;
+use shakmaty::{Color, uci::UciMove};
 use zobrist_core::comment::Evaluation;
-use zobrist_core::editor::MoveSymbol;
+use zobrist_core::editor::{GameEditor, MoveSymbol, Place};
+use zobrist_core::game::Game;
 use zobrist_core::pgn::{Entry, read_games, write_game};
-use zobrist_engine::{AnalysedGame, GameAnalyser};
+use zobrist_engine::{AnalysedGame, Comparison, GameAnalyser, GameConversation, Standing};
 
 // On Unix, another test forking as we write its sibling's script can inherit the
 // writable descriptor until exec and make the script temporarily unexecutable.
@@ -35,7 +36,8 @@ impl Fixture {
         let program = write_engine(&directory, option)?;
         let analyser = GameAnalyser::start(
             &program,
-            &BTreeMap::from([("Hash".to_owned(), "64".to_owned())]),
+            BTreeMap::from([("Hash".to_owned(), "64".to_owned())]),
+            None,
             Duration::from_millis(50),
         )?;
         Ok(Self {
@@ -55,19 +57,47 @@ impl Fixture {
         stop: &AtomicBool,
         on_position: impl FnMut(),
     ) -> io::Result<Option<AnalysedGame>> {
-        let mut games = Vec::new();
-        read_games(pgn.as_bytes(), |entry| {
-            if let Entry::Game { game, .. } = entry {
-                games.push(*game);
-            }
-        })?;
-        self.analyser.analyse(games.remove(0), stop, on_position)
+        self.analyser.analyse(read_game(pgn)?, stop, on_position)
+    }
+
+    /// Compares two moves after the first `ply` moves of a game.
+    fn compare(
+        &mut self,
+        pgn: &str,
+        ply: usize,
+        candidate: &str,
+        other: &str,
+    ) -> io::Result<Comparison> {
+        let mut editor = GameEditor::new(read_game(pgn)?);
+        editor
+            .go_to(Place(vec![0; ply]))
+            .map_err(|_| io::Error::other("the game is shorter"))?;
+        let legal = |text: &str| {
+            let coordinates: UciMove = text.parse().map_err(io::Error::other)?;
+            coordinates
+                .to_move(editor.position())
+                .map_err(io::Error::other)
+        };
+        let (candidate, other) = (legal(candidate)?, legal(other)?);
+        self.analyser
+            .compare(&editor, candidate, other, &AtomicBool::new(false))?
+            .ok_or_else(|| io::Error::other("the comparison stopped"))
     }
 
     fn commands(&self) -> io::Result<Vec<String>> {
         let text = fs::read_to_string(self.directory.join("commands"))?;
         Ok(text.lines().map(str::to_owned).collect())
     }
+}
+
+fn read_game(pgn: &str) -> io::Result<Game> {
+    let mut games = Vec::new();
+    read_games(pgn.as_bytes(), |entry| {
+        if let Entry::Game { game, .. } = entry {
+            games.push(*game);
+        }
+    })?;
+    Ok(games.remove(0))
 }
 
 impl Drop for Fixture {
@@ -96,7 +126,8 @@ while read -r command; do
            score=$(sed -n "${{index}}p" "$folder/scores")
            if [ -n "$score" ]; then echo "info depth 9 score $score pv a1a1"; fi
            echo 'info depth 10 score cp 900 lowerbound pv a1a1'
-           echo 'bestmove a1a1' ;;
+           if [ -e "$folder/move" ]; then echo "bestmove $(cat "$folder/move") ponder a1a1"
+           else echo 'bestmove a1a1'; fi ;;
       quit) exit ;;
     esac
 done
@@ -113,7 +144,7 @@ fn write_engine(directory: &Path, option: &str) -> io::Result<PathBuf> {
     fs::write(
         &program,
         format!(
-            r#"@powershell.exe -NoProfile -NonInteractive -Command "$scores = @(Get-Content '%~dp0scores'); while ($line = [Console]::ReadLine()) {{ [IO.File]::AppendAllText('%~dp0commands', $line + [Environment]::NewLine); switch -wildcard ($line) {{ 'uci' {{ '{option}'; 'uciok' }} 'isready' {{ 'readyok' }} 'position*' {{ $index = 0 }} 'position*moves*' {{ $index = ($line -replace '.*moves ', '').Split(' ').Count }} 'go*' {{ while (Test-Path '%~dp0hold') {{ Start-Sleep -Milliseconds 20 }}; if ($scores[$index]) {{ 'info depth 9 score ' + $scores[$index] + ' pv a1a1' }}; 'info depth 10 score cp 900 lowerbound pv a1a1'; 'bestmove a1a1' }} 'quit' {{ exit }} }} }}"
+            r#"@powershell.exe -NoProfile -NonInteractive -Command "while ($line = [Console]::ReadLine()) {{ [IO.File]::AppendAllText('%~dp0commands', $line + [Environment]::NewLine); switch -wildcard ($line) {{ 'uci' {{ '{option}'; 'uciok' }} 'isready' {{ 'readyok' }} 'position*' {{ $index = 0 }} 'position*moves*' {{ $index = ($line -replace '.*moves ', '').Split(' ').Count }} 'go*' {{ while (Test-Path '%~dp0hold') {{ Start-Sleep -Milliseconds 20 }}; $scores = @(Get-Content '%~dp0scores'); if ($scores[$index]) {{ 'info depth 9 score ' + $scores[$index] + ' pv a1a1' }}; 'info depth 10 score cp 900 lowerbound pv a1a1'; if (Test-Path '%~dp0move') {{ 'bestmove ' + (Get-Content '%~dp0move') + ' ponder a1a1' }} else {{ 'bestmove a1a1' }} }} 'quit' {{ exit }} }} }}"
 "#
         ),
     )?;
@@ -312,6 +343,57 @@ fn judges_moves_by_the_chances_they_cost_and_tells_the_better_line() -> io::Resu
 }
 
 #[test]
+fn a_game_is_judged_the_same_without_a_process() -> io::Result<()> {
+    const PGN: &str = "1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0";
+    let scores = [
+        "cp 30 pv e2e4",
+        "cp 30 pv e7e5",
+        "cp 30 pv f1c4",
+        "cp -30 pv g8f6 d2d3",
+        "cp 150 pv d2d3 g8f6",
+        "cp -60 pv g7g6 h5f3",
+        "mate 1 pv h5f7",
+    ];
+    let expected = Fixture::start("process", "id name Engine", &scores)?.analyse(PGN)?;
+    let thinking_time = Duration::from_millis(50);
+    let (mut conversation, mut commands) =
+        GameConversation::start(read_game(PGN)?, thinking_time, BTreeMap::new())
+            .map_err(io::Error::other)?;
+    let mut sent = Vec::new();
+    while !commands.is_empty() {
+        let mut next = Vec::new();
+        for command in commands {
+            let answer = match command.as_str() {
+                "uci" => vec!["uciok".to_owned()],
+                "isready" => vec!["readyok".to_owned()],
+                "go movetime 50" => {
+                    let score = scores.get(conversation.done()).copied().unwrap_or_default();
+                    vec![
+                        format!("info depth 9 score {score}"),
+                        "info depth 10 score cp 900 lowerbound pv a2a3".to_owned(),
+                        "bestmove a2a3".to_owned(),
+                    ]
+                }
+                _ => Vec::new(),
+            };
+            sent.push(command);
+            for line in answer {
+                next.extend(conversation.receive(&line).map_err(io::Error::other)?);
+            }
+        }
+        commands = next;
+    }
+    // The mate on the board needs no engine.
+    assert_eq!(
+        sent.iter().filter(|sent| *sent == "go movetime 50").count(),
+        7
+    );
+    assert_eq!(conversation.done(), 8);
+    assert_eq!(conversation.analysed(), Some(expected));
+    Ok(())
+}
+
+#[test]
 fn a_missed_mate_counts_from_after_its_first_move() -> io::Result<()> {
     let scores = [
         "cp 0 pv e2e4",
@@ -332,5 +414,82 @@ fn a_missed_mate_counts_from_after_its_first_move() -> io::Result<()> {
         .collect();
     // The second one ends the game, so its position has no evaluation.
     assert_eq!(mates, [(2, Some(Evaluation::Mate(1))), (6, None)]);
+    Ok(())
+}
+
+#[test]
+fn compares_two_moves_by_the_winning_chances_that_they_keep() -> io::Result<()> {
+    // 1. Qf7 is stalemate and needs no search. After 1. Qe2 the engine has the score.
+    let endgame = "[SetUp \"1\"]\n[FEN \"7k/8/6K1/8/8/8/8/5Q2 w - - 0 1\"]\n\n1. Qf7 *";
+    let mut fixture = Fixture::start("compare", "id name Engine", &["cp 0"])?;
+    let mut compare = |score: &str, candidate, other| {
+        fs::write(fixture.directory.join("scores"), format!("\n{score}\n"))?;
+        fixture.compare(endgame, 0, candidate, other)
+    };
+    let winning = compare("cp -700 pv h8g8 e2e8", "f1e2", "f1f7")?;
+    assert_eq!(winning.standing, Standing::Better);
+    assert_eq!(winning.evaluation, Some(Evaluation::Centipawns(700)));
+    assert_eq!(winning.other, Some(Evaluation::Centipawns(0)));
+    let reply: Vec<_> = winning.reply.iter().map(ToString::to_string).collect();
+    assert_eq!(reply, ["h8g8", "e2e8"]);
+    let stalemate = compare("cp -700", "f1f7", "f1e2")?;
+    assert_eq!(stalemate.standing, Standing::Worse);
+    assert_eq!(stalemate.reply, []);
+    // Half a pawn is within the limit in a level position, and a little more is not.
+    assert_eq!(compare("cp -50", "f1f7", "f1e2")?.standing, Standing::Equal);
+    assert_eq!(compare("cp -50", "f1e2", "f1f7")?.standing, Standing::Equal);
+    assert_eq!(compare("cp -60", "f1f7", "f1e2")?.standing, Standing::Worse);
+    Ok(())
+}
+
+#[test]
+fn a_checkmate_beats_another_move_for_either_side() -> io::Result<()> {
+    let mut fixture = Fixture::start("compare-mate", "id name Engine", &["", "", "", "", "cp 40"])?;
+    let mate = fixture.compare("1. f3 e5 2. g4 d6 *", 3, "d8h4", "d7d6")?;
+    assert_eq!(mate.standing, Standing::Better);
+    assert_eq!((mate.evaluation, mate.reply), (None, Vec::new()));
+    assert_eq!(mate.other, Some(Evaluation::Centipawns(40)));
+    assert_eq!(
+        fixture
+            .commands()?
+            .iter()
+            .rfind(|line| line.starts_with("position")),
+        Some(&"position startpos moves f2f3 e7e5 g2g4 d7d6".to_owned())
+    );
+    Ok(())
+}
+
+#[test]
+fn chooses_the_move_that_the_engine_announces_and_not_the_one_of_its_line() -> io::Result<()> {
+    let mut fixture = Fixture::start("opponent", "id name Engine", &["", "", "cp 40 pv g1f3"])?;
+    fs::write(fixture.directory.join("move"), "f1c4")?;
+    let mut editor = GameEditor::new(read_game("1. e4 e5 2. Nf3 *")?);
+    editor.go_to(Place(vec![0, 0])).unwrap();
+    let going = AtomicBool::new(false);
+    let chosen = fixture.analyser.choose_move(&editor, &going)?;
+    assert_eq!(
+        chosen.map(|played| played.to_string()),
+        Some("Bf1-c4".to_owned())
+    );
+    let commands = fixture.commands()?;
+    assert_eq!(
+        commands[commands.len() - 2..],
+        ["position startpos moves e2e4 e7e5", "go movetime 50"]
+    );
+    fs::write(fixture.directory.join("move"), "(none)")?;
+    assert_eq!(
+        fixture
+            .analyser
+            .choose_move(&editor, &going)
+            .unwrap_err()
+            .to_string(),
+        "The engine gave no legal move."
+    );
+    assert_eq!(
+        fixture
+            .analyser
+            .choose_move(&editor, &AtomicBool::new(true))?,
+        None
+    );
     Ok(())
 }

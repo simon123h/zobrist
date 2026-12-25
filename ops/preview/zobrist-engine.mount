@@ -1,0 +1,9 @@
+# systemd wants this file under the name that belongs to the folder. The README shows how.
+[Unit]
+Description=Folder for the socket of the engine
+
+[Mount]
+What=tmpfs
+Where=/run/zobrist-engine
+Type=tmpfs
+Options=size=64k,nr_inodes=16,mode=0750,uid=zobrist-engine,gid=zobrist-engine,nosuid,nodev,noexec

@@ -4,6 +4,7 @@ import { type PageApp, PreviewBoard } from "../../component";
 import type { BroadcastGame } from "../../generated/BroadcastGame";
 import {
   followBroadcast,
+  highestRated,
   moreBroadcasts,
   searchBroadcasts,
   selectBroadcast,
@@ -43,6 +44,7 @@ const game: BroadcastGame = {
   opening: "Sicilian Defense",
   eco: "B90",
   repertoire: null,
+  engine: false,
 };
 const match = {
   ...game,
@@ -104,6 +106,23 @@ test("search keeps original game indices and groups openings and players across 
   expect(searchBroadcasts([tournament], [], "tromso")).toHaveLength(1);
   const pointed = { ...memorial, name: "كأس مُحَمَّد" };
   expect(searchBroadcasts([pointed], [], "محمد")).toHaveLength(1);
+});
+
+test("search finds a player whatever the order of the words, but takes an opening as written", () => {
+  const games = [
+    { ...match, white: "Yılmaz, Işıl" },
+    { ...game, white: "Carlsen, Tom" },
+  ];
+  const { round } = memorial;
+  const loaded = [{ eventId: memorial.id, round, snapshot: "A", games }];
+  const found = (text: string) =>
+    searchBroadcasts([memorial], loaded, text).flatMap(({ matches }) =>
+      matches.map(({ game }) => game.white),
+    );
+  expect(found("isil yilmaz")).toEqual(["Yılmaz, Işıl"]);
+  expect(found("t carlsen")).toEqual(["Carlsen, Tom"]);
+  expect(found("french def")).toEqual(["Yılmaz, Işıl"]);
+  expect(found("defense french")).toEqual([]);
 });
 
 test("a late result cannot replace another round or restart its refresh", async () => {
@@ -173,4 +192,35 @@ test("search beyond the last ten rounds reaches new tournaments without fetching
     moreBroadcasts(events, loaded.slice(3, 13), "13").map((item) => item.id),
   ).toEqual(["14", "15"]);
   expect(moreBroadcasts(events, loaded.slice(5, 15), "15")).toEqual([]);
+});
+
+test("the highest rated running game leads, and a finished or unrated one does not", () => {
+  const rated = (white: string, whiteElo: string, blackElo: string) => ({
+    ...game,
+    white,
+    whiteElo,
+    blackElo,
+  });
+  const club = rated("Club", "1900", "1850");
+  const top = rated("Top", "2780", "2701");
+  const half = rated("Half", "2830", "");
+  const over = { ...rated("Over", "2850", "2840"), result: "1-0" };
+  expect(highestRated([club, half, over, top])).toBe(top);
+  expect(highestRated([over])).toBeUndefined();
+  expect(highestRated([rated("New", "", "")])?.white).toBe("New");
+});
+
+test("a game between people leads over a higher rated engine game", () => {
+  const people = { ...game, whiteElo: "1900", blackElo: "1850" };
+  const engines = {
+    ...game,
+    whiteElo: "3636",
+    blackElo: "3631",
+    engine: true,
+  };
+  const weaker = { ...engines, whiteElo: "3100" };
+  expect(highestRated([engines, people])).toBe(people);
+  expect(highestRated([people, engines])).toBe(people);
+  expect(highestRated([weaker, engines])).toBe(engines);
+  expect(highestRated([engines, { ...people, result: "1-0" }])).toBe(engines);
 });

@@ -11,10 +11,6 @@
   accent-color: var(--accent);
 }
 
-.dialog::backdrop {
-  background: color-mix(in srgb, var(--text-color) 25%, transparent);
-}
-
 .dialog form {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;

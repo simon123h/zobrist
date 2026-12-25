@@ -998,7 +998,7 @@ fn refuses_invalid_comparison_sources_and_out_of_range_opening_plies() -> io::Re
         )?;
         assert_eq!(
             refusal["answer"],
-            json!({"type":"Refused","reason":"Choose distinct collections to compare."})
+            json!({"type":"Refused","reason":"Choose distinct databases to compare."})
         );
     }
     let open = ask(
@@ -1118,7 +1118,7 @@ fn append_database_game_preserves_the_reference_and_tracks_the_saved_copy() -> i
 }
 
 #[test]
-fn opens_a_native_game_as_a_copy_without_a_pgn_save_target() -> io::Result<()> {
+fn opens_a_native_game_with_its_place_in_the_database() -> io::Result<()> {
     let path = folder("native-copy")?.join("Study.zobrist");
     let original = include_bytes!("../../store/tests/fixtures/clean.zobrist");
     fs::write(&path, original)?;
@@ -1133,6 +1133,7 @@ fn opens_a_native_game_as_a_copy_without_a_pgn_save_target() -> io::Result<()> {
     picture["file"] = Value::Null;
     picture["canSaveCopy"] = json!(true);
     picture["database"] = json!(path);
+    picture["databaseNumber"] = json!(2);
     assert_eq!(
         with_sorted_moves(open(2)?),
         json!({"type": "OpenDatabaseGame", "answer": {
@@ -1140,16 +1141,178 @@ fn opens_a_native_game_as_a_copy_without_a_pgn_save_target() -> io::Result<()> {
         }})
     );
     assert_eq!(open(3)?, refusal("OpenDatabaseGame", "noSuchGame", None));
-    ask(
-        &games,
-        json!({"type": "SetComment", "game": 1, "text": "My copy."}),
-    )?;
-    assert_eq!(
-        ask(&games, json!({"type": "SaveGame", "game": 1}))?,
-        refusal("SaveGame", "noFile", None)
-    );
     assert_eq!(fs::read(path)?, original);
     Ok(())
+}
+
+/// A folder with a registered database of two games, and the app that has opened the second one.
+fn opened_database_game(name: &str) -> io::Result<(PathBuf, PathBuf, SharedGames)> {
+    let directory = folder(name)?;
+    let path = directory.join("Study.zobrist");
+    fs::write(
+        &path,
+        include_bytes!("../../store/tests/fixtures/clean.zobrist"),
+    )?;
+    fs::write(
+        directory.join("databases.json"),
+        serde_json::to_vec(&json!([path]))?,
+    )?;
+    let games = SharedGames::with_history(Ok(directory.clone()));
+    let opened = open_database_game(&games, &path, 2)?;
+    assert_eq!(opened["answer"]["game"], 1);
+    Ok((directory, path, games))
+}
+
+fn open_database_game(games: &SharedGames, path: &Path, number: u64) -> io::Result<Value> {
+    ask(
+        games,
+        json!({"type":"OpenDatabaseGame","path":path,"number":number}),
+    )
+}
+
+fn comment(games: &SharedGames, game: usize, text: &str) -> io::Result<Value> {
+    ask(games, json!({"type":"SetComment","game":game,"text":text}))
+}
+
+fn save(games: &SharedGames, game: usize) -> io::Result<Value> {
+    ask(games, json!({"type":"SaveGame","game":game}))
+}
+
+#[test]
+fn a_save_writes_a_native_game_back_into_its_place() -> io::Result<()> {
+    let (directory, path, games) = opened_database_game("native-save")?;
+    let first = open_database_game(&games, &path, 1)?;
+    comment(&games, 1, "My note")?;
+    ask(
+        &games,
+        json!({"type":"SetTag","game":1,"tag":"White","text":"New name"}),
+    )?;
+    let saved = save(&games, 1)?;
+    assert_eq!(saved["answer"]["type"], "Saved");
+    let picture = &saved["answer"]["picture"];
+    assert_eq!(picture["unsaved"], false);
+    assert_eq!(picture["file"], Value::Null);
+    assert_eq!(picture["database"], json!(path));
+    assert_eq!(picture["databaseNumber"], 2);
+    // A second change goes into the same place.
+    comment(&games, 1, "My second note")?;
+    assert_eq!(save(&games, 1)?["answer"]["type"], "Saved");
+
+    let read = open_database_game(&games, &path, 2)?;
+    let picture = &read["answer"]["picture"];
+    assert_eq!(picture["comment"], "My second note");
+    assert!(
+        picture["tags"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"White","value":"New name"}))
+    );
+    let mut again = open_database_game(&games, &path, 1)?;
+    again["answer"]["game"] = first["answer"]["game"].clone();
+    assert_eq!(with_sorted_moves(again), with_sorted_moves(first));
+    assert_eq!(
+        open_database_game(&games, &path, 3)?["answer"]["reason"],
+        "noSuchGame"
+    );
+    fs::remove_dir_all(directory)
+}
+
+#[test]
+fn a_native_game_that_changed_meanwhile_is_not_overwritten() -> io::Result<()> {
+    let (directory, path, games) = opened_database_game("native-conflict")?;
+    let second = open_database_game(&games, &path, 2)?;
+    assert_eq!(second["answer"]["game"], 2);
+    comment(&games, 1, "From the first board")?;
+    comment(&games, 2, "From the second board")?;
+    assert_eq!(save(&games, 1)?["answer"]["type"], "Saved");
+    let before = fs::read(&path)?;
+    assert_eq!(save(&games, 2)?, refusal("SaveGame", "fileChanged", None));
+    assert!(fs::read(&path)? == before);
+    let kept = comment(&games, 2, "Still here")?;
+    assert_eq!(kept["picture"]["unsaved"], true);
+
+    // Another database under the same name, whose game 2 is a different one or missing.
+    let other = directory.join("Other.zobrist");
+    zobrist_store::DatabaseWriter::create(&other)?.finish()?;
+    fs::rename(&other, &path)?;
+    let before = fs::read(&path)?;
+    comment(&games, 1, "Another change")?;
+    assert_eq!(save(&games, 1)?, refusal("SaveGame", "fileChanged", None));
+    assert!(fs::read(&path)? == before);
+    fs::remove_file(&path)?;
+    let missing = save(&games, 1)?;
+    assert_eq!(missing["answer"]["type"], "Refusal");
+    assert!(!path.exists());
+    fs::remove_dir_all(directory)
+}
+
+#[test]
+fn a_native_game_that_cannot_be_written_keeps_its_changes() -> io::Result<()> {
+    let (directory, path, games) = opened_database_game("native-refused")?;
+    comment(&games, 1, "My note")?;
+    let before = fs::read(&path)?;
+    let lock = fs::File::open(&path)?;
+    lock.try_lock()?;
+    let refused = save(&games, 1)?;
+    #[cfg(unix)]
+    assert_eq!(refused, refusal("SaveGame", "changeInProgress", None));
+    assert_eq!(refused["answer"]["type"], "Refusal");
+    drop(lock);
+
+    let writable = fs::metadata(&path)?.permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only)?;
+    let refused = save(&games, 1);
+    fs::set_permissions(&path, writable)?;
+    assert_eq!(refused?["answer"]["reason"], "cannotWrite");
+    assert!(fs::read(&path)? == before);
+
+    assert_eq!(comment(&games, 1, "My notes")?["picture"]["unsaved"], true);
+    assert_eq!(save(&games, 1)?["answer"]["type"], "Saved");
+    fs::remove_dir_all(directory)
+}
+
+#[test]
+fn a_native_game_saved_elsewhere_belongs_there_from_then_on() -> io::Result<()> {
+    let (directory, path, games) = opened_database_game("native-elsewhere")?;
+    let original = fs::read(&path)?;
+    let personal = directory.join("My games.zobrist");
+    fs::write(&personal, &original)?;
+    fs::write(
+        directory.join("databases.json"),
+        serde_json::to_vec(&json!([path, personal]))?,
+    )?;
+    let edited = comment(&games, 1, "My note")?;
+    let added = ask(
+        &games,
+        json!({
+            "type":"AppendDatabaseGame",
+            "game":1,
+            "path":personal,
+            "editRevision":edited["picture"]["editRevision"],
+        }),
+    )?;
+    assert_eq!(added["answer"]["picture"]["databaseNumber"], 3);
+    comment(&games, 1, "Another note")?;
+    let saved = save(&games, 1)?;
+    assert_eq!(saved["answer"]["picture"]["database"], json!(personal));
+    assert_eq!(saved["answer"]["picture"]["databaseNumber"], 3);
+    assert_eq!(
+        open_database_game(&games, &personal, 3)?["answer"]["picture"]["comment"],
+        "Another note"
+    );
+    assert!(fs::read(&path)? == original);
+
+    let copy = directory.join("copy.pgn");
+    let saved = save_as(&games, 1, &copy)?;
+    assert_eq!(saved["answer"]["picture"].get("databaseNumber"), None);
+    let database = fs::read(&personal)?;
+    comment(&games, 1, "Only in the PGN file")?;
+    assert_eq!(save(&games, 1)?["answer"]["type"], "Saved");
+    assert!(fs::read_to_string(&copy)?.contains("Only in the PGN file"));
+    assert!(fs::read(&personal)? == database);
+    fs::remove_dir_all(directory)
 }
 
 #[cfg(target_os = "linux")]
@@ -1228,6 +1391,7 @@ fn second_game_with_comment(path: &Path, unsaved: bool) -> Value {
     picture["fen"] = json!("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3");
     picture["inCheck"] = json!(true);
     picture["legalMoves"] = json!([]);
+    picture["opening"] = json!({"code": "A00", "name": "Barnes Opening: Fool's Mate"});
     picture["canUndo"] = json!(true);
     picture["hasNextMove"] = json!(false);
     picture["lastMove"] = json!({"from": "d8", "to": "h4"});
@@ -1261,7 +1425,8 @@ fn saves_a_changed_game_into_its_place_and_leaves_the_other_game_alone() -> io::
 }
 
 #[test]
-fn a_game_with_a_problem_opens_with_its_kept_moves_and_a_save_replaces_it() -> io::Result<()> {
+fn a_game_with_a_problem_opens_with_its_kept_moves_and_a_save_keeps_the_rest_in_the_file()
+-> io::Result<()> {
     let damaged = folder("save-damaged")?.join("damaged.pgn");
     let fixture = fs::read(&damaged)?;
     let games = SharedGames::default();
@@ -1275,15 +1440,57 @@ fn a_game_with_a_problem_opens_with_its_kept_moves_and_a_save_replaces_it() -> i
     );
     assert_eq!(opened["answer"]["picture"]["unsaved"], json!(false));
 
+    ask(
+        &games,
+        json!({"type": "SetComment", "game": 1, "text": "Quiet but good"}),
+    )?;
+    assert_eq!(
+        ask(&games, json!({"type": "SaveGame", "game": 1}))?,
+        refusal(
+            "SaveGame",
+            "partlyRead",
+            Some("Problem: illegal move \"Ke3\" at White's move 2.")
+        )
+    );
+    assert_eq!(fs::read(&damaged)?, fixture);
+
+    let path = damaged.to_string_lossy();
+    let saved = ask(
+        &games,
+        json!({"type": "SaveGameAs", "game": 1, "path": path}),
+    )?;
+    assert_eq!(saved["answer"]["type"], json!("Saved"));
+    assert!(fs::read(&damaged)?.starts_with(&fixture));
     let saved = ask(&games, json!({"type": "SaveGame", "game": 1}))?;
     assert_eq!(saved["answer"]["type"], json!("Saved"));
-    assert_eq!(saved["answer"]["picture"]["unsaved"], json!(false));
-    let kept: &[u8] =
-        b"[Event \"Example\"]\n[White \"Gamma\"]\n[Black \"Delta\"]\n[Result \"*\"]\n\n1. e4 e5 *";
+    Ok(())
+}
+
+#[test]
+fn a_save_keeps_text_that_the_reader_passed_over() -> io::Result<()> {
+    let file = folder("save-passed-over")?.join("notes.pgn");
+    let text = b"[White \"A\"]\n\n1. e4 ; the best move\ne5 *\n\n[White \"B\"]\n\n1. d4 *\n";
+    fs::write(&file, text)?;
+    let games = SharedGames::default();
+    for (game, number) in [(1, 1), (2, 2)] {
+        open(&games, &file, number)?;
+        ask(
+            &games,
+            json!({"type": "SetTag", "game": game, "tag": "Black", "text": "C"}),
+        )?;
+    }
     assert_eq!(
-        fs::read(&damaged)?,
-        [&fixture[..110], kept, &fixture[195..]].concat()
+        ask(&games, json!({"type": "SaveGame", "game": 1}))?,
+        refusal(
+            "SaveGame",
+            "partlyRead",
+            Some("Not read: text such as a comment behind \";\" or a word that is not a move.")
+        )
     );
+    assert_eq!(fs::read(&file)?, text);
+
+    let saved = ask(&games, json!({"type": "SaveGame", "game": 2}))?;
+    assert_eq!(saved["answer"]["type"], json!("Saved"));
     Ok(())
 }
 

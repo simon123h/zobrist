@@ -34,7 +34,9 @@ function page({
   zobrist?: ZobristRow;
 }) {
   shown.rows = [lichess, zobrist];
-  return renderToStaticMarkup(<UserPage active onAccountChange={vi.fn()} />);
+  return renderToStaticMarkup(
+    <UserPage active onAccountChange={vi.fn()} onZobristChange={vi.fn()} />,
+  );
 }
 /** The button with this label, which can follow an icon. */
 const button = (markup: string, label: string) =>

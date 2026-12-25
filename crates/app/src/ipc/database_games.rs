@@ -7,21 +7,23 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use shakmaty::{CastlingMode, Chess, Color, Position, PositionError, Role, fen::Fen, uci::UciMove};
+use shakmaty::{
+    Board, CastlingMode, Chess, Color, Position, PositionError, Role, fen::Fen, uci::UciMove,
+};
 use ts_rs::TS;
-use zobrist_core::editor::{GameEditor, Place};
-use zobrist_core::game::{Game, MainLine, Move};
+use zobrist_core::editor::{self, GameEditor, Place};
+use zobrist_core::game::{AnnotationSymbol, Game, MainLine, Move};
 use zobrist_store::{
-    Database, GameColumn, GameQuery, NameColumn, NameKind, NameQuery, SearchText, pgn_rating,
-    pgn_year,
+    AnnotationQuery, Database, GameColumn, GameQuery, HeaderRanges, MaterialQuery, NameColumn,
+    NameKind, NameQuery, PlacementQuery, PlayerSearch, SearchText, SideMaterial, pgn_eco, pgn_year,
 };
 
 use super::database_collection::{
     database_error, open_comparison, open_database, open_source, with_position_source,
 };
 use super::{
-    FirstStep, GameFileRefusal, GamePicture, GameRow, GameSource, Games, MoveSquares, OpenGame,
-    OpenGameAnswer, Promotion, Response, VariationAnswer,
+    FirstStep, GameFileRefusal, GamePicture, GameRow, GameSource, Games, MoveSquares, MoveSymbol,
+    OpenGame, OpenGameAnswer, Promotion, Response, VariationAnswer,
 };
 
 /// A filtered and sorted page of a collection, numbered from one.
@@ -32,6 +34,9 @@ pub struct DatabaseGameQuery {
     player: Option<String>,
     event: Option<String>,
     extra: HeaderFilters,
+    annotations: AnnotationFilters,
+    material: MaterialFilters,
+    position: PositionFilters,
     sort: DatabaseGameColumn,
     descending: bool,
     #[ts(type = "number")]
@@ -46,6 +51,12 @@ struct SavedQuery {
     event: Option<String>,
     #[serde(default)]
     extra: HeaderFilters,
+    #[serde(default)]
+    annotations: AnnotationFilters,
+    #[serde(default)]
+    material: MaterialFilters,
+    #[serde(default)]
+    position: PositionFilters,
     year: Option<String>,
     result: Option<String>,
     sort: DatabaseGameColumn,
@@ -65,6 +76,9 @@ impl From<SavedQuery> for DatabaseGameQuery {
             player: saved.player,
             event: saved.event,
             extra,
+            annotations: saved.annotations,
+            material: saved.material,
+            position: saved.position,
             sort: saved.sort,
             descending: saved.descending,
             page: saved.page,
@@ -78,6 +92,10 @@ impl From<SavedQuery> for DatabaseGameQuery {
 struct HeaderFilters {
     /// Whole names chosen in the list of players. Each of them plays in the game.
     players: Vec<String>,
+    /// The whole name of the player with White.
+    white_player: Option<String>,
+    /// The whole name of the player with Black.
+    black_player: Option<String>,
     /// The whole event name chosen in the list of tournaments.
     tournament: Option<String>,
     /// Part of the name on the other side of the player.
@@ -106,6 +124,162 @@ enum RatedPlayers {
     Average,
 }
 
+/// What an annotator must have added somewhere in the game. Empty filters match every game.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(default)]
+struct AnnotationFilters {
+    /// Part of a comment that the notation shows.
+    text: String,
+    /// All of these.
+    kinds: Vec<AnnotationKind>,
+    /// Any of these judgements of a move.
+    symbols: Vec<MoveSymbol>,
+}
+
+/// Something that an annotator can add to a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+enum AnnotationKind {
+    Comments,
+    Variations,
+    /// Arrows or coloured squares.
+    Shapes,
+    Novelty,
+}
+
+impl From<AnnotationFilters> for AnnotationQuery {
+    fn from(filters: AnnotationFilters) -> Self {
+        let kinds = filters.kinds.into_iter().map(|kind| match kind {
+            AnnotationKind::Comments => zobrist_store::AnnotationKind::Comment,
+            AnnotationKind::Variations => zobrist_store::AnnotationKind::Variation,
+            AnnotationKind::Shapes => zobrist_store::AnnotationKind::Shape,
+            AnnotationKind::Novelty => zobrist_store::AnnotationKind::Novelty,
+        });
+        let symbols = filters.symbols.into_iter();
+        Self {
+            text: filters.text.trim().to_owned(),
+            kinds: kinds.collect(),
+            symbols: symbols
+                .map(|symbol| AnnotationSymbol(editor::MoveSymbol::from(symbol) as u8))
+                .collect(),
+        }
+    }
+}
+
+/// Material that the game must reach. It has no effect unless it limits the pieces or bishops.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(default)]
+struct MaterialFilters {
+    white: PieceCounts,
+    black: PieceCounts,
+    bishops: BishopSquares,
+    /// Also find games in which Black has the pieces of White and White those of Black.
+    reversed: bool,
+    /// For how many moves of both sides the material stays. Without a number once is enough.
+    moves: Option<u16>,
+}
+
+/// How many pieces of each kind a side has, as the player types it: `1`, `1-2` or `3+`. An empty
+/// text allows any number.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(default)]
+struct PieceCounts {
+    queens: String,
+    rooks: String,
+    bishops: String,
+    knights: String,
+    pawns: String,
+}
+
+/// The squares of the bishops if each side has exactly one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+enum BishopSquares {
+    #[default]
+    Any,
+    Same,
+    Opposite,
+}
+
+fn piece_count(text: &str) -> io::Result<RangeInclusive<usize>> {
+    let text = text.trim();
+    let number = |text: &str| text.trim().parse::<u8>().ok().map(usize::from);
+    let range = if text.is_empty() {
+        Some(0..=usize::MAX)
+    } else if let Some(least) = text.strip_suffix('+') {
+        number(least).map(|least| least..=usize::MAX)
+    } else {
+        let (from, through) = text.split_once(['-', '–']).unwrap_or((text, text));
+        number(from)
+            .zip(number(through))
+            .map(|(from, through)| from..=through)
+    };
+    range
+        .filter(|range| !range.is_empty())
+        .ok_or_else(|| io::Error::other("Enter pieces as a number such as 1, 1-2 or 3+."))
+}
+
+impl PieceCounts {
+    fn side(&self) -> io::Result<SideMaterial> {
+        Ok(SideMaterial {
+            queens: piece_count(&self.queens)?,
+            rooks: piece_count(&self.rooks)?,
+            bishops: piece_count(&self.bishops)?,
+            knights: piece_count(&self.knights)?,
+            pawns: piece_count(&self.pawns)?,
+        })
+    }
+}
+
+impl MaterialFilters {
+    fn query(&self) -> io::Result<Option<MaterialQuery>> {
+        let [white, black] = [self.white.side()?, self.black.side()?];
+        let any = PieceCounts::default().side()?;
+        if white == any && black == any && self.bishops == BishopSquares::Any {
+            return Ok(None);
+        }
+        Ok(Some(MaterialQuery {
+            white,
+            black,
+            bishops: match self.bishops {
+                BishopSquares::Any => None,
+                BishopSquares::Same => Some(zobrist_store::BishopSquares::Same),
+                BishopSquares::Opposite => Some(zobrist_store::BishopSquares::Opposite),
+            },
+            reversed: self.reversed,
+            // The position before the first of these moves has the material too.
+            positions: NonZeroUsize::MIN
+                .saturating_add(2 * usize::from(self.moves.unwrap_or_default())),
+        }))
+    }
+}
+
+/// Pieces that must stand on their squares. Without pieces every game matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(default)]
+struct PositionFilters {
+    /// The board of a FEN. Its other fields may follow and have no effect.
+    pieces: String,
+    /// Whether every other square is empty.
+    exact: bool,
+    /// Also find the position with colours reversed, on the mirrored ranks.
+    reversed: bool,
+}
+
+impl PositionFilters {
+    fn query(&self) -> io::Result<Option<PlacementQuery>> {
+        let Some(pieces) = self.pieces.split_whitespace().next() else {
+            return Ok(None);
+        };
+        let pieces = Board::from_ascii_board_fen(pieces.as_bytes()).map_err(|_| {
+            io::Error::other("Enter the pieces as in a FEN, or put them on the board.")
+        })?;
+        Ok((!pieces.is_empty()).then_some(PlacementQuery {
+            pieces,
+            exact: self.exact,
+            reversed: self.reversed,
+        }))
+    }
+}
+
 fn closed_range(
     from: Option<u16>,
     through: Option<u16>,
@@ -129,17 +303,6 @@ fn year_range(since: Option<u16>, until: Option<u16>) -> io::Result<Option<Range
     )
 }
 
-/// The place of an ECO code between A00 and E99.
-fn eco_place(code: &str) -> Option<u16> {
-    let &[letter, tens, ones] = code.as_bytes() else {
-        return None;
-    };
-    let letter = letter.to_ascii_uppercase();
-    (matches!(letter, b'A'..=b'E') && tens.is_ascii_digit() && ones.is_ascii_digit()).then(|| {
-        u16::from(letter - b'A') * 100 + u16::from(tens - b'0') * 10 + u16::from(ones - b'0')
-    })
-}
-
 /// Reads one end of a range of ECO codes. The digit completes a shorter code.
 fn eco_bound(code: &str, digit: char) -> io::Result<Option<u16>> {
     let code = code.trim();
@@ -151,18 +314,14 @@ fn eco_bound(code: &str, digit: char) -> io::Result<Option<u16>> {
         digit,
         3_usize.saturating_sub(code.len()),
     ));
-    eco_place(&complete)
+    pgn_eco(&complete)
+        .filter(|_| complete.len() == 3)
         .map(Some)
         .ok_or_else(|| io::Error::other("Enter ECO codes from A00 to E99."))
 }
 
 impl HeaderFilters {
-    fn predicate(
-        self,
-        player: &str,
-        event: &str,
-    ) -> io::Result<impl Fn(&zobrist_store::PgnGameRow) -> bool + use<>> {
-        let years = year_range(self.since, self.until)?;
+    fn ranges(&self) -> io::Result<HeaderRanges> {
         let codes = closed_range(
             eco_bound(&self.eco_from, '0')?,
             eco_bound(&self.eco_through, '9')?,
@@ -173,20 +332,45 @@ impl HeaderFilters {
             self.elo_through,
             "The lowest Elo must not be above the highest Elo.",
         )?;
-        let [player, event, opponent, white, black] =
-            [player, event, &self.opponent, &self.white, &self.black]
-                .map(|text| SearchText::new(text.trim()));
+        let players = match self.elo_of {
+            RatedPlayers::Both => zobrist_store::RatedPlayers::Both,
+            RatedPlayers::One => zobrist_store::RatedPlayers::One,
+            RatedPlayers::Average => zobrist_store::RatedPlayers::Average,
+        };
+        Ok(HeaderRanges {
+            ratings: ratings.map(|ratings| (players, ratings)),
+            codes,
+        })
+    }
+
+    fn predicate(
+        self,
+        player: &str,
+        event: &str,
+    ) -> io::Result<impl Fn(&zobrist_store::PgnGameRow) -> bool + use<>> {
+        let years = year_range(self.since, self.until)?;
+        let ranges = self.ranges()?;
+        let event = SearchText::new(event.trim());
+        let [player, opponent, white, black] = [player, &self.opponent, &self.white, &self.black]
+            .map(|text| PlayerSearch::new(text.trim()));
         Ok(move |row: &zobrist_store::PgnGameRow| {
-            let rating = |elo: &Option<String>| elo.as_deref().and_then(pgn_rating);
-            white.is_in(&row.white)
-                && black.is_in(&row.black)
+            white.finds(&row.white)
+                && black.finds(&row.black)
                 && event.is_in(&row.event)
-                && (player.is_in(&row.white) && opponent.is_in(&row.black)
-                    || player.is_in(&row.black) && opponent.is_in(&row.white))
+                && (player.finds(&row.white) && opponent.finds(&row.black)
+                    || player.finds(&row.black) && opponent.finds(&row.white))
                 && self
                     .players
                     .iter()
                     .all(|name| row.white == *name || row.black == *name)
+                && self
+                    .white_player
+                    .as_ref()
+                    .is_none_or(|name| row.white == *name)
+                && self
+                    .black_player
+                    .as_ref()
+                    .is_none_or(|name| row.black == *name)
                 && self
                     .tournament
                     .as_ref()
@@ -194,23 +378,11 @@ impl HeaderFilters {
                 && years.as_ref().is_none_or(|years| {
                     pgn_year(&row.date).is_some_and(|year| years.contains(&year))
                 })
-                && codes.as_ref().is_none_or(|codes| {
-                    // A code can carry a variation of its own, as in B90/05.
-                    let code = row.eco.as_deref().and_then(|code| code.trim().get(..3));
-                    code.and_then(eco_place)
-                        .is_some_and(|place| codes.contains(&place))
-                })
-                && ratings.as_ref().is_none_or(|range| {
-                    let (white, black) = (rating(&row.white_elo), rating(&row.black_elo));
-                    let fits = |elo: Option<u16>| elo.is_some_and(|elo| range.contains(&elo));
-                    match self.elo_of {
-                        RatedPlayers::Both => fits(white) && fits(black),
-                        RatedPlayers::One => fits(white) || fits(black),
-                        RatedPlayers::Average => {
-                            fits(white.zip(black).map(|(white, black)| white.midpoint(black)))
-                        }
-                    }
-                })
+                && ranges.admit(
+                    row.eco.as_deref(),
+                    row.white_elo.as_deref(),
+                    row.black_elo.as_deref(),
+                )
                 && (self.results.is_empty() || self.results.contains(&row.result))
         })
     }
@@ -228,7 +400,26 @@ enum DatabaseGameColumn {
 
 impl DatabaseGameQuery {
     pub(super) fn list(self, path: &Path) -> io::Result<Response> {
+        let extra = &self.extra;
+        let texts = |texts: &[&str]| {
+            let texts = texts.iter().map(|text| text.trim());
+            let texts = texts.filter(|text| !text.is_empty());
+            texts.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let player = self.player.as_deref().unwrap_or_default();
+        let mut players = texts(&[player, &extra.opponent, &extra.white, &extra.black]);
+        players.extend(extra.players.iter().cloned());
+        players.extend(extra.white_player.clone());
+        players.extend(extra.black_player.clone());
+        let mut events = texts(&[self.event.as_deref().unwrap_or_default()]);
+        events.extend(extra.tournament.clone());
+        // The store finds these games without reading the rows of most others.
         let query = GameQuery {
+            players,
+            events,
+            years: year_range(extra.since, extra.until)?,
+            results: extra.results.clone(),
+            ranges: extra.ranges()?,
             sort: match self.sort {
                 DatabaseGameColumn::Number => GameColumn::Number,
                 DatabaseGameColumn::White => GameColumn::White,
@@ -238,18 +429,29 @@ impl DatabaseGameQuery {
                 DatabaseGameColumn::Event => GameColumn::Event,
             },
             descending: self.descending,
-            ..GameQuery::default()
         };
         let mut database = open_database(path)?;
-        // Without a filter the store reads only the rows of the page.
-        let list = if self.player.is_none()
-            && self.event.is_none()
-            && self.extra == HeaderFilters::default()
+        let known_to_store = HeaderFilters {
+            since: extra.since,
+            until: extra.until,
+            results: extra.results.clone(),
+            eco_from: extra.eco_from.clone(),
+            eco_through: extra.eco_through.clone(),
+            elo_from: extra.elo_from,
+            elo_through: extra.elo_through,
+            elo_of: extra.elo_of,
+            ..HeaderFilters::default()
+        };
+        let list = if *extra == known_to_store
+            && self.annotations == AnnotationFilters::default()
+            && self.material == MaterialFilters::default()
+            && self.position == PositionFilters::default()
         {
             database.query(&query, Some(self.page))
         } else {
             let page = self.page;
-            database.query_filtered(&query, Some(page), self.predicate()?)
+            let predicate = self.predicate(&database)?;
+            database.query_filtered(&query, Some(page), predicate)
         }
         .map_err(database_error)?;
         Ok(Response::ListDatabaseGames {
@@ -258,11 +460,50 @@ impl DatabaseGameQuery {
         })
     }
 
-    fn predicate(self) -> io::Result<impl Fn(&zobrist_store::PgnGameRow) -> bool + use<>> {
-        self.extra.predicate(
+    /// Reads the annotations and then the moves of the games that the other filters leave.
+    pub(super) fn predicate(
+        self,
+        database: &Database,
+    ) -> io::Result<impl Fn(&zobrist_store::PgnGameRow) -> bool + use<>> {
+        let in_header = self.extra.predicate(
             self.player.as_deref().unwrap_or_default(),
             self.event.as_deref().unwrap_or_default(),
-        )
+        )?;
+        let material = self.material.query()?;
+        let position = self.position.query()?;
+        let query = AnnotationQuery::from(self.annotations);
+        let annotated = if query == AnnotationQuery::default() {
+            None
+        } else {
+            let games = database.annotated_games(&query, &in_header);
+            Some(games.map_err(database_error)?)
+        };
+        let is_annotated = move |row: &zobrist_store::PgnGameRow| {
+            in_header(row)
+                && annotated
+                    .as_ref()
+                    .is_none_or(|games| games.contains(row.number))
+        };
+        let with_material = material
+            .map(|query| database.games_with_material(&query, &is_annotated))
+            .transpose()
+            .map_err(database_error)?;
+        let has_material = move |row: &zobrist_store::PgnGameRow| {
+            is_annotated(row)
+                && with_material
+                    .as_ref()
+                    .is_none_or(|games| games.contains(row.number))
+        };
+        let with_placement = position
+            .map(|query| database.games_with_placement(&query, &has_material))
+            .transpose()
+            .map_err(database_error)?;
+        Ok(move |row: &zobrist_store::PgnGameRow| {
+            has_material(row)
+                && with_placement
+                    .as_ref()
+                    .is_none_or(|games| games.contains(row.number))
+        })
     }
 }
 
@@ -325,8 +566,9 @@ impl DatabaseNameQuery {
             },
             descending: self.descending,
         };
-        let list = open_database(path)?
-            .names(&query, self.page, self.games.predicate()?)
+        let database = open_database(path)?;
+        let list = database
+            .names(&query, self.page, self.games.predicate(&database)?)
             .map_err(database_error)?;
         let rows = list.rows.into_iter().map(|row| DatabaseNameRow {
             score: percent(row.half_points, row.finished),
@@ -343,7 +585,7 @@ impl DatabaseNameQuery {
 }
 
 /// The share of points in finished games, rounded to a tenth of a percent.
-fn percent(half_points: usize, finished: usize) -> Option<String> {
+pub(super) fn percent(half_points: usize, finished: usize) -> Option<String> {
     let finished = finished as u128;
     let tenths = (half_points as u128 * 500 + finished / 2).checked_div(finished)?;
     Some(if tenths.is_multiple_of(10) {
@@ -686,7 +928,7 @@ impl DatabaseComparisonQuery {
                 let invalid = || {
                     io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Choose distinct collections to compare.",
+                        "Choose distinct databases to compare.",
                     )
                 };
                 let columns: HashMap<_, _> = self
@@ -846,8 +1088,13 @@ impl DatabaseGameTarget {
                 return Err(changed());
             }
         }
-        let source =
-            GameSource::database_copy(editor.game().clone(), self.path.clone(), resolved, identity);
+        let source = GameSource::database_copy(
+            editor.game().clone(),
+            self.path.clone(),
+            resolved,
+            identity,
+            Some(self.number),
+        );
         let open = OpenGame::new(editor, source);
         let picture = Box::new(open.picture());
         Ok((open, picture))
@@ -980,7 +1227,7 @@ mod tests {
             import_pgn(&source, file, |_| Ok(())).unwrap();
         }
         let mut games = Games::default();
-        let game = games.open_pgn("[Result \"*\"]\n\n1. e4 *").unwrap().game;
+        let game = games.open_pgn("[Result \"*\"]\n\n1. e4 *").0.unwrap().game;
         let search = |revision| -> Request {
             serde_json::from_value(json!({
                 "type": "SearchDatabasePosition", "game": game, "revision": revision, "path": path, "page": 1
@@ -1035,7 +1282,7 @@ mod tests {
         fs::write(&source, "1. e4 e5 2. Nf3 *\n")?;
         import_pgn(&source, &path, |_| Ok(())).unwrap();
         let mut games = Games::default();
-        let game = games.open_pgn("1. e4 *").unwrap().game;
+        let game = games.open_pgn("1. e4 *").0.unwrap().game;
         let insert = |revision| -> Request {
             serde_json::from_value(json!({
                 "type": "AddDatabaseVariation", "game": game, "revision": revision, "path": path,
@@ -1237,6 +1484,30 @@ mod tests {
     }
 
     #[test]
+    fn a_player_chosen_for_one_colour_has_that_colour() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("games.pgn");
+        let path = directory.path().join("Club.zobrist");
+        fs::write(
+            &source,
+            "[White \"Lena\"]\n[Black \"Lena Maria\"]\n\n1. e4 *\n\n\
+             [White \"Ada\"]\n[Black \"Lena\"]\n\n1. e4 *\n",
+        )?;
+        import_pgn(&source, &path, |_| Ok(())).unwrap();
+        for (filters, expected) in [
+            (json!({"extra": {"white_player": "Lena"}}), json!([1])),
+            (json!({"extra": {"black_player": "Lena"}}), json!([2])),
+            (
+                json!({"extra": {"white_player": "Lena", "black_player": "Lena"}}),
+                json!([]),
+            ),
+        ] {
+            assert_eq!(listed(&path, &filters), expected, "{filters}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn filters_for_part_of_a_name_ignore_accents_but_a_chosen_name_does_not() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
         let source = directory.path().join("games.pgn");
@@ -1259,6 +1530,34 @@ mod tests {
             (json!({"extra": {"black": "lukasz"}}), json!([2])),
             (json!({"extra": {"players": ["Muller"]}}), json!([2])),
             (json!({"extra": {"tournament": "Kraków Open"}}), json!([1])),
+        ] {
+            assert_eq!(listed(&path, &filters), expected, "{filters}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn filters_find_a_player_whatever_the_order_of_the_words() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("games.pgn");
+        let path = directory.path().join("Club.zobrist");
+        fs::write(
+            &source,
+            "[Event \"Club Open\"]\n[White \"Yılmaz, Işıl\"]\n[Black \"Carlsen, Magnus\"]\n\n1. e4 *\n\n\
+             [Event \"Club Open\"]\n[White \"Carlsen, Tom\"]\n[Black \"Yılmaz, Işıl\"]\n\n1. e4 *\n",
+        )?;
+        import_pgn(&source, &path, |_| Ok(())).unwrap();
+        for (filters, expected) in [
+            (json!({"player": " isil yilmaz "}), json!([1, 2])),
+            (json!({"player": "m carlsen"}), json!([1])),
+            (
+                json!({"player": "tom carlsen", "extra": {"opponent": "isil yilmaz"}}),
+                json!([2]),
+            ),
+            (json!({"extra": {"white": "isil yilmaz"}}), json!([1])),
+            (json!({"extra": {"black": "isil yilmaz"}}), json!([2])),
+            (json!({"extra": {"players": ["Magnus Carlsen"]}}), json!([])),
+            (json!({"event": "open club"}), json!([])),
         ] {
             assert_eq!(listed(&path, &filters), expected, "{filters}");
         }
@@ -1344,6 +1643,191 @@ mod tests {
             list("Players", "Name", false, "", 1, json!({"eco_from": "F"})).is_err(),
             "a filter that the window refuses is refused here too"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn annotation_filters_combine_with_the_others_in_every_list() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("games.pgn");
+        let path = directory.path().join("Club.zobrist");
+        let game = |white, moves| format!("[White \"{white}\"]\n[Black \"Ben\"]\n\n{moves} *\n\n");
+        let games = [
+            game("Ada", "1. e4 {The best\nmove, says Åsa.} e5 $4"),
+            game("Ada", "1. e4 (1. d4 d5 {The best move}) 1... e5 $146"),
+            game("Cora", "1. e4 {[%clk 0:10:00]} e5 {[%cal Ge2e4]} 2. Nf3 $2"),
+            game("Cora", "1. e4 e5"),
+        ];
+        fs::write(&source, games.concat())?;
+        import_pgn(&source, &path, |_| Ok(())).unwrap();
+        for (filters, expected) in [
+            (json!({}), json!([1, 2, 3, 4])),
+            (json!({"text": " BEST move"}), json!([1, 2])),
+            (json!({"text": "asa"}), json!([1])),
+            (json!({"text": "clk"}), json!([])),
+            (json!({"text": "  "}), json!([1, 2, 3, 4])),
+            (json!({"kinds": ["Comments"]}), json!([1, 2])),
+            (json!({"kinds": ["Comments", "Variations"]}), json!([2])),
+            (json!({"kinds": ["Shapes"]}), json!([3])),
+            (json!({"kinds": ["Novelty"]}), json!([2])),
+            (json!({"symbols": ["?", "??"]}), json!([1, 3])),
+            (json!({"symbols": ["!"]}), json!([])),
+        ] {
+            let query = json!({"annotations": filters});
+            assert_eq!(listed(&path, &query), expected, "{filters}");
+        }
+        let judged = json!({"symbols": ["?", "??"]});
+        let of_ada = json!({"player": "ada", "annotations": judged});
+        assert_eq!(listed(&path, &of_ada), json!([1]));
+        // A saved search keeps them.
+        let query = |filters: &serde_json::Value| -> DatabaseGameQuery {
+            serde_json::from_value(filters.clone()).unwrap()
+        };
+        let mut saved = of_ada;
+        saved["sort"] = json!("Date");
+        saved["descending"] = json!(true);
+        saved["page"] = json!(1);
+        assert_eq!(query(&json!(query(&saved))), query(&saved));
+        assert_eq!(
+            json!(query(&saved))["annotations"]["symbols"],
+            json!(["?", "??"])
+        );
+        let names: DatabaseNameQuery = serde_json::from_value(json!({
+            "games": {
+                "annotations": judged, "sort": "Number", "descending": false, "page": 1
+            },
+            "of": "Players", "find": "", "sort": "Name", "descending": false, "page": 1
+        }))?;
+        let names = json!(names.list(&path)?);
+        let count = |row: &serde_json::Value| json!([row["name"], row["games"]]);
+        let counts: Vec<_> = names["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(count)
+            .collect();
+        assert_eq!(json!(counts), json!([["Ada", 1], ["Ben", 2], ["Cora", 1]]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_material_filter_reads_typed_counts_and_finds_the_games_that_reached_it() -> io::Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("games.pgn");
+        let path = directory.path().join("Endings.zobrist");
+        let game = |white, position, moves| {
+            format!(
+                "[White \"{white}\"]\n[SetUp \"1\"]\n[FEN \"{position} w - - 0 1\"]\n\n{moves} *\n\n"
+            )
+        };
+        let games = [
+            // The rooks leave the board at once.
+            game("Ada", "3rk3/pp6/8/8/8/8/PPP5/3RK3", "1. Rxd8+ Kxd8 2. Kd2"),
+            // The same material with colours reversed stays until the end.
+            game("Ben", "r3k3/ppp5/8/8/8/8/PP6/R3K3", "1. Kd2 Kd7 2. Kc3 Kc6"),
+            game("Ada", "4kb2/p7/8/8/8/8/P7/4KB2", "1. Kd2"),
+            game("Ben", "2b1k3/p7/8/8/8/8/P7/2B1K3", "1. Kf2"),
+            game("Ben", "2b1k3/p7/8/8/8/8/P7/4KB2", "1. Kd2"),
+        ];
+        fs::write(&source, games.concat())?;
+        import_pgn(&source, &path, |_| Ok(())).unwrap();
+        let rook = |pawns| json!({"queens": "0", "rooks": "1", "pawns": pawns});
+        let refusal = "Enter pieces as a number such as 1, 1-2 or 3+.";
+        for (material, expected) in [
+            // Neither of these limits the material.
+            (
+                json!({"reversed": true, "moves": 3}),
+                json!([1, 2, 3, 4, 5]),
+            ),
+            (json!({"white": rook(""), "black": rook("")}), json!([1, 2])),
+            (json!({"white": rook("3"), "black": rook("2")}), json!([1])),
+            (
+                json!({"white": rook(" 3+ "), "black": rook("1-2")}),
+                json!([1]),
+            ),
+            (
+                json!({"white": rook("3"), "black": rook("2"), "reversed": true}),
+                json!([1, 2]),
+            ),
+            (
+                json!({"white": rook(""), "black": rook(""), "moves": 2}),
+                json!([2]),
+            ),
+            (
+                json!({"white": rook(""), "black": rook(""), "moves": 3}),
+                json!([]),
+            ),
+            (
+                json!({"white": {"rooks": "0"}, "black": {"pawns": "2 – 3"}}),
+                json!([1]),
+            ),
+            (json!({"bishops": "Opposite"}), json!([3, 4])),
+            (json!({"bishops": "Same"}), json!([5])),
+            (json!({"white": {"pawns": "2-1"}}), json!(refusal)),
+            (json!({"black": {"queens": "x"}}), json!(refusal)),
+            (json!({"black": {"queens": "-"}}), json!(refusal)),
+        ] {
+            let query = json!({"material": material});
+            assert_eq!(listed(&path, &query), expected, "{material}");
+        }
+        let of_ben = json!({
+            "player": "Ben", "material": {"white": rook("3"), "black": rook("2"), "reversed": true}
+        });
+        assert_eq!(listed(&path, &of_ben), json!([2]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_position_filter_finds_the_games_that_had_the_pieces_on_their_squares() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("games.pgn");
+        let path = directory.path().join("Outposts.zobrist");
+        let games = [
+            ("Ada", "1. Nc3 e6 2. Nd5"),
+            // The knight reaches d5 only in a variation.
+            ("Ada", "1. Nc3 e6 2. a3 (2. Nd5) 2... a6"),
+            ("Ben", "1. a3 Nc6 2. a4 Nd4"),
+            ("Ben", "1. Nc3 e6 2. Nd5 exd5"),
+        ]
+        .map(|(white, moves)| format!("[White \"{white}\"]\n\n{moves} *\n\n"));
+        fs::write(&source, games.concat())?;
+        import_pgn(&source, &path, |_| Ok(())).unwrap();
+        let knight = "8/8/8/3N4/8/8/8/8";
+        let after_both = "rnbqkbnr/pppp1ppp/4p3/3N4/8/8/PPPPPPPP/R1BQKBNR";
+        let refusal = "Enter the pieces as in a FEN, or put them on the board.";
+        for (position, expected) in [
+            // An empty board limits nothing.
+            (json!({"pieces": " ", "exact": true}), json!([1, 2, 3, 4])),
+            (
+                json!({"pieces": "8/8/8/8/8/8/8/8", "exact": true}),
+                json!([1, 2, 3, 4]),
+            ),
+            (json!({"pieces": knight}), json!([1, 4])),
+            (
+                json!({"pieces": knight, "reversed": true}),
+                json!([1, 3, 4]),
+            ),
+            (json!({"pieces": knight, "exact": true}), json!([])),
+            (
+                json!({"pieces": format!(" {after_both} b KQkq - 1 2"), "exact": true}),
+                json!([1, 4]),
+            ),
+            // The knight on d5 and a black pawn that has left e7 without reaching e6.
+            (json!({"pieces": "8/4p3/8/3N4/8/8/8/8"}), json!([])),
+            (json!({"pieces": "8/8/8/3p4/8/8/8/8"}), json!([4])),
+            (json!({"pieces": "8/8/8/3N4/8/8/8"}), json!(refusal)),
+            (json!({"pieces": "Nd5"}), json!(refusal)),
+        ] {
+            let query = json!({"position": position});
+            assert_eq!(listed(&path, &query), expected, "{position}");
+        }
+        let of_ben = json!({
+            "player": "Ben",
+            "position": {"pieces": knight, "reversed": true},
+            "material": {"white": {"knights": "1"}}
+        });
+        assert_eq!(listed(&path, &of_ben), json!([4]));
         Ok(())
     }
 

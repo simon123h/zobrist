@@ -1,5 +1,5 @@
-import { useLayoutEffect, useState, useSyncExternalStore } from "react";
-import { takeLichessTurn } from "../../component";
+import { use, useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { Answered, takeLichessTurn } from "../../component";
 import type { CloudAnswer } from "../../generated/CloudAnswer";
 import type { CloudEngine } from "../../generated/CloudEngine";
 import { ask } from "../../ipc";
@@ -11,79 +11,56 @@ export const cloudEngines = {
     lines: 5,
     about: [
       "Lichess has saved evaluations for some standard chess positions. Use a local engine to analyse any position or work offline.",
-      "Choosing this default sends nothing. Lichess Engine automatically sends each position (FEN) on the board to Lichess while it runs. Show Lichess line does the same during local analysis. That choice stays on until you turn it off or close the board.",
+      "Lichess Engine automatically sends each position (FEN) on the board to Lichess while it runs. Show Lichess line does the same during local analysis. That choice stays on until you turn it off or close the board.",
     ],
   },
   ChessDB: {
     name: "ChessDB",
     service: "ChessDB",
-    lines: 1,
+    lines: 5,
     about: [
-      "ChessDB (chessdb.cn) has saved evaluations for many standard chess positions and returns one line for each. Use a local engine to analyse any position or work offline.",
-      "Choosing this default sends nothing. ChessDB automatically sends each position (FEN) on the board to chessdb.cn while it runs. Zobrist only reads stored results. It never asks ChessDB to analyse or learn a position.",
+      "ChessDB (chessdb.cn) has saved evaluations for many standard chess positions. The best line comes with its continuation, the next best moves with their evaluation only. Use a local engine to analyse any position or work offline.",
+      "ChessDB automatically sends each position (FEN) on the board to chessdb.cn while it runs. Zobrist only reads stored results. It never asks ChessDB to analyse or learn a position.",
     ],
   },
 } satisfies Record<
   CloudEngine,
   { name: string; service: string; lines: number; about: string[] }
 >;
-const order: readonly CloudEngine[] = ["Lichess", "ChessDB"];
+export const order: readonly CloudEngine[] = ["Lichess", "ChessDB"];
+
+export function isCloudEngine(engine: string): engine is CloudEngine {
+  return order.some((service) => service === engine);
+}
 
 export function cloudDisclosure(engine: CloudEngine) {
   return `Automatically sends each position (FEN) on this board to ${engine} until stopped or closed.`;
 }
 
-// The removed engines are kept apart from the preferred one and from what a board runs.
-type Choice = {
-  preferred: CloudEngine | undefined;
-  removed: readonly CloudEngine[];
-};
-const fresh: Choice = { preferred: undefined, removed: [] };
-const preferredKey = "zobrist.cloudDefault";
 const removedKey = "zobrist.removedCloudEngines";
-// Profiles from before ChessDB keep their Lichess choice under this name.
-const lichessKey = "zobrist.lichessCloudDefault";
 
-function readChoice(): Choice {
+function readRemoved(): readonly CloudEngine[] {
   try {
-    const storage = window.localStorage;
-    const names = storage.getItem(removedKey)?.split(",") ?? [];
-    const removed = order.filter((engine) => names.includes(engine));
-    const saved =
-      storage.getItem(preferredKey) ??
-      (storage.getItem(lichessKey) === "true" ? "Lichess" : null);
-    return {
-      preferred: order.find(
-        (engine) => engine === saved && !removed.includes(engine),
-      ),
-      removed,
-    };
+    const names = window.localStorage.getItem(removedKey)?.split(",") ?? [];
+    return order.filter((engine) => names.includes(engine));
   } catch {
-    return fresh;
+    return [];
   }
 }
 
-let choice = readChoice();
+let removed = readRemoved();
 const listeners = new Set<() => void>();
 
-function keep(next: Choice) {
-  choice = next;
+function keep(next: readonly CloudEngine[]) {
+  removed = next;
   try {
     const storage = window.localStorage;
-    if (next.preferred) storage.setItem(preferredKey, next.preferred);
-    else storage.removeItem(preferredKey);
-    if (next.removed.length)
-      storage.setItem(removedKey, next.removed.join(","));
+    if (next.length) storage.setItem(removedKey, next.join(","));
     else storage.removeItem(removedKey);
-    storage.removeItem(lichessKey);
   } catch {
     // When storage is unavailable the choice lasts for this session.
   }
   for (const notify of listeners) notify();
-}
-
-export function preferCloud(preferred: CloudEngine | undefined) {
-  keep({ ...choice, preferred });
 }
 
 let tilesWithLichessLine = new WeakMap<object, Set<number>>();
@@ -98,23 +75,14 @@ export function lichessLineTiles(board: object) {
   return tiles;
 }
 
-// Removing the preferred engine falls back to the local default, never to the other site.
 export function removeCloud(engine: CloudEngine) {
   // A closed tile cannot hear the removal, so every board forgets Show Lichess line here.
   if (engine === "Lichess") tilesWithLichessLine = new WeakMap();
-  keep({
-    preferred: choice.preferred === engine ? undefined : choice.preferred,
-    removed: order.filter(
-      (other) => other === engine || choice.removed.includes(other),
-    ),
-  });
+  keep(order.filter((other) => other === engine || removed.includes(other)));
 }
 
 export function restoreCloud(engine: CloudEngine) {
-  keep({
-    ...choice,
-    removed: choice.removed.filter((other) => other !== engine),
-  });
+  keep(removed.filter((other) => other !== engine));
 }
 
 function subscribe(notify: () => void) {
@@ -125,15 +93,15 @@ function subscribe(notify: () => void) {
 }
 
 export function useCloudEngines() {
-  const { preferred, removed } = useSyncExternalStore(
+  const answered = use(Answered)("LookupCloud");
+  const off = useSyncExternalStore(
     subscribe,
-    () => choice,
-    () => choice,
+    () => removed,
+    () => removed,
   );
   return {
-    preferred,
-    removed,
-    available: order.filter((engine) => !removed.includes(engine)),
+    removed: off,
+    available: order.filter((engine) => answered && !off.includes(engine)),
   };
 }
 

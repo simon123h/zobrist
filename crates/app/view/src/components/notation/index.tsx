@@ -1,10 +1,15 @@
 import type { Component } from "../../component";
+import { CitationLinks } from "../../controls/CitedGames";
 import { hasDraft, NotationFace } from "../../controls/Notation";
 
 export const notation = {
   name: "Notation",
   beside: {
-    view: NotationFace,
+    view: ({ app, ...face }) => (
+      <CitationLinks app={app}>
+        <NotationFace {...face} />
+      </CitationLinks>
+    ),
     hasDraft,
     tile: {
       name: "Notation",

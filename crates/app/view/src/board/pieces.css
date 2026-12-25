@@ -1,239 +1,240 @@
-.cg-wrap :is(.pawn, .knight, .bishop, .rook, .queen, .king) {
+.cg-wrap :is(.pawn, .knight, .bishop, .rook, .queen, .king),
+[data-piece] {
   background-size: var(--piece-size, 100%) var(--piece-size, 100%);
   background-position: center;
   background-repeat: no-repeat;
 }
 
 [data-piece-set="cburnett"] {
-  & .cg-wrap .white.pawn {
+  & :is(.cg-wrap .white.pawn, [data-piece="white pawn"]) {
     background-image: url("/pieces/cburnett/wP.svg");
   }
-  & .cg-wrap .white.knight {
+  & :is(.cg-wrap .white.knight, [data-piece="white knight"]) {
     background-image: url("/pieces/cburnett/wN.svg");
   }
-  & .cg-wrap .white.bishop {
+  & :is(.cg-wrap .white.bishop, [data-piece="white bishop"]) {
     background-image: url("/pieces/cburnett/wB.svg");
   }
-  & .cg-wrap .white.rook {
+  & :is(.cg-wrap .white.rook, [data-piece="white rook"]) {
     background-image: url("/pieces/cburnett/wR.svg");
   }
-  & .cg-wrap .white.queen {
+  & :is(.cg-wrap .white.queen, [data-piece="white queen"]) {
     background-image: url("/pieces/cburnett/wQ.svg");
   }
-  & .cg-wrap .white.king {
+  & :is(.cg-wrap .white.king, [data-piece="white king"]) {
     background-image: url("/pieces/cburnett/wK.svg");
   }
-  & .cg-wrap .black.pawn {
+  & :is(.cg-wrap .black.pawn, [data-piece="black pawn"]) {
     background-image: url("/pieces/cburnett/bP.svg");
   }
-  & .cg-wrap .black.knight {
+  & :is(.cg-wrap .black.knight, [data-piece="black knight"]) {
     background-image: url("/pieces/cburnett/bN.svg");
   }
-  & .cg-wrap .black.bishop {
+  & :is(.cg-wrap .black.bishop, [data-piece="black bishop"]) {
     background-image: url("/pieces/cburnett/bB.svg");
   }
-  & .cg-wrap .black.rook {
+  & :is(.cg-wrap .black.rook, [data-piece="black rook"]) {
     background-image: url("/pieces/cburnett/bR.svg");
   }
-  & .cg-wrap .black.queen {
+  & :is(.cg-wrap .black.queen, [data-piece="black queen"]) {
     background-image: url("/pieces/cburnett/bQ.svg");
   }
-  & .cg-wrap .black.king {
+  & :is(.cg-wrap .black.king, [data-piece="black king"]) {
     background-image: url("/pieces/cburnett/bK.svg");
   }
 }
 
 [data-piece-set="chessnut"] {
-  & .cg-wrap .white.pawn {
+  & :is(.cg-wrap .white.pawn, [data-piece="white pawn"]) {
     background-image: url("/pieces/chessnut/wP.svg");
   }
-  & .cg-wrap .white.knight {
+  & :is(.cg-wrap .white.knight, [data-piece="white knight"]) {
     background-image: url("/pieces/chessnut/wN.svg");
   }
-  & .cg-wrap .white.bishop {
+  & :is(.cg-wrap .white.bishop, [data-piece="white bishop"]) {
     background-image: url("/pieces/chessnut/wB.svg");
   }
-  & .cg-wrap .white.rook {
+  & :is(.cg-wrap .white.rook, [data-piece="white rook"]) {
     background-image: url("/pieces/chessnut/wR.svg");
   }
-  & .cg-wrap .white.queen {
+  & :is(.cg-wrap .white.queen, [data-piece="white queen"]) {
     background-image: url("/pieces/chessnut/wQ.svg");
   }
-  & .cg-wrap .white.king {
+  & :is(.cg-wrap .white.king, [data-piece="white king"]) {
     background-image: url("/pieces/chessnut/wK.svg");
   }
-  & .cg-wrap .black.pawn {
+  & :is(.cg-wrap .black.pawn, [data-piece="black pawn"]) {
     background-image: url("/pieces/chessnut/bP.svg");
   }
-  & .cg-wrap .black.knight {
+  & :is(.cg-wrap .black.knight, [data-piece="black knight"]) {
     background-image: url("/pieces/chessnut/bN.svg");
   }
-  & .cg-wrap .black.bishop {
+  & :is(.cg-wrap .black.bishop, [data-piece="black bishop"]) {
     background-image: url("/pieces/chessnut/bB.svg");
   }
-  & .cg-wrap .black.rook {
+  & :is(.cg-wrap .black.rook, [data-piece="black rook"]) {
     background-image: url("/pieces/chessnut/bR.svg");
   }
-  & .cg-wrap .black.queen {
+  & :is(.cg-wrap .black.queen, [data-piece="black queen"]) {
     background-image: url("/pieces/chessnut/bQ.svg");
   }
-  & .cg-wrap .black.king {
+  & :is(.cg-wrap .black.king, [data-piece="black king"]) {
     background-image: url("/pieces/chessnut/bK.svg");
   }
 }
 
 [data-piece-set="studio"] {
-  & .cg-wrap .white.pawn {
+  & :is(.cg-wrap .white.pawn, [data-piece="white pawn"]) {
     background-image: url("/pieces/studio/wP.svg");
   }
-  & .cg-wrap .white.knight {
+  & :is(.cg-wrap .white.knight, [data-piece="white knight"]) {
     background-image: url("/pieces/studio/wN.svg");
   }
-  & .cg-wrap .white.bishop {
+  & :is(.cg-wrap .white.bishop, [data-piece="white bishop"]) {
     background-image: url("/pieces/studio/wB.svg");
   }
-  & .cg-wrap .white.rook {
+  & :is(.cg-wrap .white.rook, [data-piece="white rook"]) {
     background-image: url("/pieces/studio/wR.svg");
   }
-  & .cg-wrap .white.queen {
+  & :is(.cg-wrap .white.queen, [data-piece="white queen"]) {
     background-image: url("/pieces/studio/wQ.svg");
   }
-  & .cg-wrap .white.king {
+  & :is(.cg-wrap .white.king, [data-piece="white king"]) {
     background-image: url("/pieces/studio/wK.svg");
   }
-  & .cg-wrap .black.pawn {
+  & :is(.cg-wrap .black.pawn, [data-piece="black pawn"]) {
     background-image: url("/pieces/studio/bP.svg");
   }
-  & .cg-wrap .black.knight {
+  & :is(.cg-wrap .black.knight, [data-piece="black knight"]) {
     background-image: url("/pieces/studio/bN.svg");
   }
-  & .cg-wrap .black.bishop {
+  & :is(.cg-wrap .black.bishop, [data-piece="black bishop"]) {
     background-image: url("/pieces/studio/bB.svg");
   }
-  & .cg-wrap .black.rook {
+  & :is(.cg-wrap .black.rook, [data-piece="black rook"]) {
     background-image: url("/pieces/studio/bR.svg");
   }
-  & .cg-wrap .black.queen {
+  & :is(.cg-wrap .black.queen, [data-piece="black queen"]) {
     background-image: url("/pieces/studio/bQ.svg");
   }
-  & .cg-wrap .black.king {
+  & :is(.cg-wrap .black.king, [data-piece="black king"]) {
     background-image: url("/pieces/studio/bK.svg");
   }
 }
 
 [data-piece-set="merida"] {
-  & .cg-wrap .white.pawn {
+  & :is(.cg-wrap .white.pawn, [data-piece="white pawn"]) {
     background-image: url("/pieces/merida/wP.svg");
   }
-  & .cg-wrap .white.knight {
+  & :is(.cg-wrap .white.knight, [data-piece="white knight"]) {
     background-image: url("/pieces/merida/wN.svg");
   }
-  & .cg-wrap .white.bishop {
+  & :is(.cg-wrap .white.bishop, [data-piece="white bishop"]) {
     background-image: url("/pieces/merida/wB.svg");
   }
-  & .cg-wrap .white.rook {
+  & :is(.cg-wrap .white.rook, [data-piece="white rook"]) {
     background-image: url("/pieces/merida/wR.svg");
   }
-  & .cg-wrap .white.queen {
+  & :is(.cg-wrap .white.queen, [data-piece="white queen"]) {
     background-image: url("/pieces/merida/wQ.svg");
   }
-  & .cg-wrap .white.king {
+  & :is(.cg-wrap .white.king, [data-piece="white king"]) {
     background-image: url("/pieces/merida/wK.svg");
   }
-  & .cg-wrap .black.pawn {
+  & :is(.cg-wrap .black.pawn, [data-piece="black pawn"]) {
     background-image: url("/pieces/merida/bP.svg");
   }
-  & .cg-wrap .black.knight {
+  & :is(.cg-wrap .black.knight, [data-piece="black knight"]) {
     background-image: url("/pieces/merida/bN.svg");
   }
-  & .cg-wrap .black.bishop {
+  & :is(.cg-wrap .black.bishop, [data-piece="black bishop"]) {
     background-image: url("/pieces/merida/bB.svg");
   }
-  & .cg-wrap .black.rook {
+  & :is(.cg-wrap .black.rook, [data-piece="black rook"]) {
     background-image: url("/pieces/merida/bR.svg");
   }
-  & .cg-wrap .black.queen {
+  & :is(.cg-wrap .black.queen, [data-piece="black queen"]) {
     background-image: url("/pieces/merida/bQ.svg");
   }
-  & .cg-wrap .black.king {
+  & :is(.cg-wrap .black.king, [data-piece="black king"]) {
     background-image: url("/pieces/merida/bK.svg");
   }
 }
 
 [data-piece-set="mpchess"] {
-  & .cg-wrap .white.pawn {
+  & :is(.cg-wrap .white.pawn, [data-piece="white pawn"]) {
     background-image: url("/pieces/mpchess/wP.svg");
   }
-  & .cg-wrap .white.knight {
+  & :is(.cg-wrap .white.knight, [data-piece="white knight"]) {
     background-image: url("/pieces/mpchess/wN.svg");
   }
-  & .cg-wrap .white.bishop {
+  & :is(.cg-wrap .white.bishop, [data-piece="white bishop"]) {
     background-image: url("/pieces/mpchess/wB.svg");
   }
-  & .cg-wrap .white.rook {
+  & :is(.cg-wrap .white.rook, [data-piece="white rook"]) {
     background-image: url("/pieces/mpchess/wR.svg");
   }
-  & .cg-wrap .white.queen {
+  & :is(.cg-wrap .white.queen, [data-piece="white queen"]) {
     background-image: url("/pieces/mpchess/wQ.svg");
   }
-  & .cg-wrap .white.king {
+  & :is(.cg-wrap .white.king, [data-piece="white king"]) {
     background-image: url("/pieces/mpchess/wK.svg");
   }
-  & .cg-wrap .black.pawn {
+  & :is(.cg-wrap .black.pawn, [data-piece="black pawn"]) {
     background-image: url("/pieces/mpchess/bP.svg");
   }
-  & .cg-wrap .black.knight {
+  & :is(.cg-wrap .black.knight, [data-piece="black knight"]) {
     background-image: url("/pieces/mpchess/bN.svg");
   }
-  & .cg-wrap .black.bishop {
+  & :is(.cg-wrap .black.bishop, [data-piece="black bishop"]) {
     background-image: url("/pieces/mpchess/bB.svg");
   }
-  & .cg-wrap .black.rook {
+  & :is(.cg-wrap .black.rook, [data-piece="black rook"]) {
     background-image: url("/pieces/mpchess/bR.svg");
   }
-  & .cg-wrap .black.queen {
+  & :is(.cg-wrap .black.queen, [data-piece="black queen"]) {
     background-image: url("/pieces/mpchess/bQ.svg");
   }
-  & .cg-wrap .black.king {
+  & :is(.cg-wrap .black.king, [data-piece="black king"]) {
     background-image: url("/pieces/mpchess/bK.svg");
   }
 }
 
 [data-piece-set="firi"] {
-  & .cg-wrap .white.pawn {
+  & :is(.cg-wrap .white.pawn, [data-piece="white pawn"]) {
     background-image: url("/pieces/firi/wP.svg");
   }
-  & .cg-wrap .white.knight {
+  & :is(.cg-wrap .white.knight, [data-piece="white knight"]) {
     background-image: url("/pieces/firi/wN.svg");
   }
-  & .cg-wrap .white.bishop {
+  & :is(.cg-wrap .white.bishop, [data-piece="white bishop"]) {
     background-image: url("/pieces/firi/wB.svg");
   }
-  & .cg-wrap .white.rook {
+  & :is(.cg-wrap .white.rook, [data-piece="white rook"]) {
     background-image: url("/pieces/firi/wR.svg");
   }
-  & .cg-wrap .white.queen {
+  & :is(.cg-wrap .white.queen, [data-piece="white queen"]) {
     background-image: url("/pieces/firi/wQ.svg");
   }
-  & .cg-wrap .white.king {
+  & :is(.cg-wrap .white.king, [data-piece="white king"]) {
     background-image: url("/pieces/firi/wK.svg");
   }
-  & .cg-wrap .black.pawn {
+  & :is(.cg-wrap .black.pawn, [data-piece="black pawn"]) {
     background-image: url("/pieces/firi/bP.svg");
   }
-  & .cg-wrap .black.knight {
+  & :is(.cg-wrap .black.knight, [data-piece="black knight"]) {
     background-image: url("/pieces/firi/bN.svg");
   }
-  & .cg-wrap .black.bishop {
+  & :is(.cg-wrap .black.bishop, [data-piece="black bishop"]) {
     background-image: url("/pieces/firi/bB.svg");
   }
-  & .cg-wrap .black.rook {
+  & :is(.cg-wrap .black.rook, [data-piece="black rook"]) {
     background-image: url("/pieces/firi/bR.svg");
   }
-  & .cg-wrap .black.queen {
+  & :is(.cg-wrap .black.queen, [data-piece="black queen"]) {
     background-image: url("/pieces/firi/bQ.svg");
   }
-  & .cg-wrap .black.king {
+  & :is(.cg-wrap .black.king, [data-piece="black king"]) {
     background-image: url("/pieces/firi/bK.svg");
   }
 }

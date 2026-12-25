@@ -7,6 +7,7 @@ import {
   Folder,
   FolderOpen,
   History,
+  PanelRight,
   RefreshCw,
   Search,
 } from "lucide-react";
@@ -14,15 +15,24 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
+  use,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import type { App, FileOptions, PageApp } from "../../component";
+import {
+  Answered,
+  type App,
+  type FileOptions,
+  type PageApp,
+} from "../../component";
 import styles from "../../controls/CollectionPage.module.css";
+import page from "../../controls/DocumentPage.module.css";
 import { FileGroup } from "../../controls/FileGroup";
+import { ColumnChooser, useGameColumns } from "../../controls/GameColumns";
 import { Menu, type MenuPoint } from "../../controls/Menu";
 import { searchText } from "../../controls/searchText";
 import type { CollectionEntry } from "../../generated/CollectionEntry";
@@ -35,19 +45,26 @@ import type { RefusalReason } from "../../generated/RefusalReason";
 import { ask, errorText } from "../../ipc";
 import { EarlierStates, FileConfirmation } from "./EarlierStates";
 import view from "./FilesPage.module.css";
-import { firstView, GameList } from "./GameList";
+import {
+  ChosenGameActions,
+  firstView,
+  GameFilters,
+  GameList,
+  GamePages,
+  gamesInView,
+  useChosenGames,
+} from "./GameList";
 import { fileWasOpened } from "./RecentFiles";
 
-const { button, recovery, tree, entryButton, count, pathText, line, refusal } =
-  styles;
+const { button, recovery, tree, entryButton, pathText, line, refusal } = styles;
+const { document: documentPage, bar, divider, title, total, trigger } = page;
 const {
-  actions,
   browser,
+  path: fullPath,
   row,
   collapse,
   location,
   collection,
-  heading,
   collectionTools,
   search: searchField,
   contents,
@@ -102,7 +119,6 @@ const refusals: Record<RefusalReason, string> = {
   existsAlready: "This file exists already.",
   cannotCreate: "This file cannot be created.",
   oneFileAtATime: "Drop one PGN file at a time.",
-  droppedFolder: "Choose Open folder… in Files to open a folder.",
   notPgn: "Drop a file with the .pgn extension.",
 };
 
@@ -240,10 +256,21 @@ export async function gamesWritten({
   }
   const saved = documents.get(path);
   if (saved && (!picked || picked === path)) return readDocument(saved);
-  const openFiles = [...documents.values()].filter(
-    (tab) => tab.selection.kind === "File",
+  // The save can have made a new file in a folder that is open.
+  const open = [...documents.values()].filter(
+    ({ selection: { kind } }) => kind === "File" || kind === "Folder",
   );
-  await Promise.all(openFiles.map((tab) => readDocument(tab)));
+  await Promise.all(
+    open.map(async (tab) => {
+      const { selection } = tab;
+      await readDocument(tab);
+      // The player did not ask for this read, so its failure takes no list away.
+      if (selection.kind === "Folder" && tab.selection.kind === "Unreadable") {
+        tab.selection = selection;
+        keep({});
+      }
+    }),
+  );
 }
 
 export async function openListed(
@@ -340,15 +367,17 @@ const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
 export function collectionEntries(
   entries: CollectionEntry[],
-  expanded: Map<string, CollectionEntry[]>,
   search: string,
   order: string,
+  /** Without a disk, a path holds parts that the player never sees. */
+  onDisk = true,
 ) {
   const term = searchText(search.trim());
-  const matches = (entry: CollectionEntry): boolean =>
-    searchText(entry.path).includes(term) ||
-    (expanded.get(entry.path)?.some(matches) ?? false);
-  const visible = term ? entries.filter(matches) : entries;
+  const visible = term
+    ? entries.filter(({ path, name }) =>
+        searchText(onDisk ? path : name).includes(term),
+      )
+    : entries;
   return order
     ? visible.toSorted((left, right) =>
         order === "ascending"
@@ -361,7 +390,7 @@ export function collectionEntries(
 type CollectionProps = {
   app: PageApp;
   items: CollectionEntry[];
-  search: string;
+  search?: string;
   order: string;
   folder?: boolean;
   expanded?: Map<string, CollectionEntry[]>;
@@ -371,12 +400,15 @@ type CollectionProps = {
 export function Collection({
   app,
   items,
-  search,
+  search = "",
   order,
   folder = false,
   expanded = new Map<string, CollectionEntry[]>(),
   onExpand,
 }: CollectionProps) {
+  const answered = use(Answered);
+  const converts = answered("ImportDatabase");
+  const onDisk = answered("PickPgnPath");
   const [menu, setMenu] = useState<{
     entry: CollectionEntry;
     point: MenuPoint;
@@ -415,7 +447,7 @@ export function Collection({
   const entries = (items: CollectionEntry[], nested = false): ReactNode => {
     const visible =
       folder || nested
-        ? collectionEntries(items, expanded, search, order)
+        ? collectionEntries(items, search, order, onDisk)
         : items;
     if (!visible.length)
       return nested ? null : (
@@ -448,7 +480,7 @@ export function Collection({
                 <button
                   className={entryButton}
                   type="button"
-                  title={entry.path}
+                  title={onDisk ? entry.path : entry.name}
                   onClick={() => open(entry)}
                   onMouseDown={(event) => {
                     if (event.button === 1) event.preventDefault();
@@ -461,7 +493,7 @@ export function Collection({
                   <Icon aria-hidden="true" />
                   <span>{entry.name}</span>
                   {folder && <ChevronRight aria-hidden="true" />}
-                  {(names.get(entry.name) ?? 0) > 1 && (
+                  {onDisk && (names.get(entry.name) ?? 0) > 1 && (
                     <span className={location}>{entry.path}</span>
                   )}
                 </button>
@@ -482,11 +514,16 @@ export function Collection({
           placement={{ point: menu.point }}
           entries={[
             { name: "Open", disabled: false, run: () => open(menu.entry) },
-            {
-              name: "Convert to database…",
-              disabled: false,
-              run: () => app.tell("convertPgn", { path: menu.entry.path }),
-            },
+            ...(converts
+              ? [
+                  {
+                    name: "Convert to database…",
+                    disabled: false,
+                    run: () =>
+                      app.tell("convertPgn", { path: menu.entry.path }),
+                  },
+                ]
+              : []),
           ]}
           onClose={(reason) => {
             setMenu(undefined);
@@ -508,11 +545,11 @@ function SortCollection({
 }) {
   return (
     <select
-      aria-label="Sort collection"
+      aria-label="Sort files"
       value={order}
       onChange={(event) => onChange(event.target.value)}
     >
-      <option value="">Collection order</option>
+      <option value="">Original order</option>
       <option value="ascending">Name A–Z</option>
       <option value="descending">Name Z–A</option>
     </select>
@@ -524,8 +561,6 @@ type PageProps = { app: PageApp; active?: boolean };
 export function FilesPage({
   app,
   active = true,
-  fileFilter = "",
-  fileKind = "All files",
   renderFiles,
 }: PageProps & FileOptions) {
   const [order, setOrder] = useState("");
@@ -552,16 +587,10 @@ export function FilesPage({
   }, [active]);
   const visible =
     fileCollection?.type === "Ready"
-      ? collectionEntries(fileCollection.entries, expanded, fileFilter, order)
+      ? collectionEntries(fileCollection.entries, "", order)
       : [];
-  const files =
-    fileKind === "All files" || fileKind === "PGN files"
-      ? visible.filter((entry) => entry.kind === "File")
-      : [];
-  const folders =
-    fileKind === "All files" || fileKind === "Folders"
-      ? visible.filter((entry) => entry.kind === "Folder")
-      : [];
+  const files = visible.filter((entry) => entry.kind === "File");
+  const folders = visible.filter((entry) => entry.kind === "Folder");
   const status = (
     <>
       {selectionError && (
@@ -596,20 +625,17 @@ export function FilesPage({
     <SortCollection order={order} onChange={setOrder} />
   );
   const content = (
-    <section className={`${browser} ${collection}`} aria-label="Collection">
+    <section
+      className={`${browser} ${collection}`}
+      aria-label="Files and folders"
+    >
       {status}
-      <FileGroup
-        label="PGN files"
-        count={files.length}
-        searching={!!fileFilter.trim()}
-        tools={sort}
-      >
-        <Collection items={files} app={app} search={fileFilter} order={order} />
+      <FileGroup label="PGN files" count={files.length} tools={sort}>
+        <Collection items={files} app={app} order={order} />
       </FileGroup>
       <FileGroup
         label="Folders"
         count={folders.length}
-        searching={!!fileFilter.trim()}
         tools={!files.length && sort}
       >
         <Collection
@@ -617,7 +643,6 @@ export function FilesPage({
           expanded={expanded}
           onExpand={expand}
           app={app}
-          search={fileFilter}
           order={order}
         />
       </FileGroup>
@@ -647,6 +672,9 @@ export function PgnDocument({
   documentPath: path,
   selectBeforeOpen = false,
 }: PageProps & { documentPath: string; selectBeforeOpen?: boolean }) {
+  const answered = use(Answered);
+  // A path tells the player nothing where files are not on their disk.
+  const onDisk = answered("PickPgnPath");
   const tab = documents.get(path);
   const snapshot = () => tab?.selection;
   const foreground = useRef(0);
@@ -659,6 +687,13 @@ export function PgnDocument({
     null,
   );
   const [message, setMessage] = useState<string>();
+  const [previewHidden, hidePreview] = useState(false);
+  const [done, setDone] = useState("");
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => setDone(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [done]);
   useLayoutEffect(() => {
     if (!tab) return;
     documents.set(path, tab);
@@ -672,10 +707,30 @@ export function PgnDocument({
   useLayoutEffect(() => {
     if (active) lastDocument = tab;
   }, [active, tab]);
-  if (!tab || !selected) return null;
-  const file = selected.kind === "File" ? selected.file : undefined;
-  const folder = selected.kind === "Folder" ? selected.children : undefined;
+  const file = selected?.kind === "File" ? selected.file : undefined;
+  const rows = file?.rows;
+  const { search: words, result, sort, descending } = gameView;
+  const matches = useMemo(
+    () => gamesInView(rows ?? [], { search: words, result, sort, descending }),
+    [rows, words, result, sort, descending],
+  );
   const version = file?.version;
+  const columns = useGameColumns();
+  const chosen = useChosenGames({
+    columns,
+    path,
+    version,
+    matches,
+    query: gameView,
+    report: ({ done = "", failure }) => {
+      setDone(done);
+      setMessage(failure);
+    },
+    created: (path) => app.tell("databaseWritten", { path }),
+  });
+  if (!tab || !selected) return null;
+  const countSelected = chosen.selection?.numbers.size ?? 0;
+  const folder = selected.kind === "Folder" ? selected.children : undefined;
   const historyFile =
     file ??
     (tab.entry.kind === "File" && selected.kind === "Unreadable"
@@ -725,22 +780,41 @@ export function PgnDocument({
     }
   };
   return (
-    <section className={browser} aria-label="Selection">
-      <div className={actions}>
-        <h1 className={heading}>{tab.entry.name}</h1>
+    <section className={`${documentPage} ${browser}`} aria-label="Selection">
+      <div
+        role="toolbar"
+        aria-label={tab.entry.kind === "Folder" ? "Folder" : "PGN file"}
+        className={bar}
+      >
+        <h1 className={title} title={onDisk ? path : tab.entry.name}>
+          {tab.entry.name}
+        </h1>
         {file && (
-          <span className={count}>
+          <span className={total}>
             {file.rows.length} {file.rows.length === 1 ? "game" : "games"}
           </span>
         )}
         {folder && (
-          <span className={count}>
+          <span className={total}>
             {folder.length} {folder.length === 1 ? "item" : "items"}
           </span>
         )}
-        {folder && (
+        <span className={divider} />
+        {file && file.rows.length > 0 && (
+          <>
+            <GameFilters
+              matches={matches}
+              query={gameView}
+              onChange={setGameView}
+              onOpen={(number) => void open(number)}
+            />
+            <ChosenGameActions chosen={chosen} />
+            <span className={divider} />
+          </>
+        )}
+        {folder && onDisk && (
           <button
-            className={button}
+            className={trigger}
             type="button"
             title="Create a PGN in this folder"
             onClick={() => void openPgnPath("New", app, path)}
@@ -752,7 +826,7 @@ export function PgnDocument({
         {selected.kind !== "Opening" && (
           <button
             type="button"
-            className={button}
+            className={trigger}
             title={folder ? "Refresh folder" : "Reload games from disk"}
             onClick={() => {
               setMessage(undefined);
@@ -766,7 +840,7 @@ export function PgnDocument({
         {historyFile && (
           <button
             type="button"
-            className={button}
+            className={trigger}
             aria-expanded={historyOpen}
             onClick={() => setHistoryOpen(!historyOpen)}
           >
@@ -774,18 +848,41 @@ export function PgnDocument({
             Earlier states
           </button>
         )}
-        {file && (
+        {file && answered("ImportDatabase") && (
           <button
             type="button"
-            className={button}
+            className={trigger}
             onClick={() => app.tell("convertPgn", { path })}
           >
             <Database aria-hidden="true" />
             Convert to database…
           </button>
         )}
+        {file && (
+          <>
+            <span role="status">
+              {done || (countSelected > 0 && `${countSelected} selected`)}
+            </span>
+            <GamePages
+              matches={matches}
+              query={gameView}
+              onChange={setGameView}
+            />
+            <ColumnChooser columns={columns} />
+            <button
+              type="button"
+              className={trigger}
+              aria-label="Show preview"
+              title={previewHidden ? "Show preview" : "Hide preview"}
+              aria-pressed={!previewHidden}
+              onClick={() => hidePreview(!previewHidden)}
+            >
+              <PanelRight aria-hidden="true" />
+            </button>
+          </>
+        )}
       </div>
-      <p className={pathText}>{path}</p>
+      {onDisk && <p className={`${pathText} ${fullPath}`}>{path}</p>}
       {selected.kind === "Opening" && (
         <p className={line} role="status">
           Opening…
@@ -818,7 +915,7 @@ export function PgnDocument({
                 <Search aria-hidden="true" />
                 <input
                   type="search"
-                  aria-label="Search collection"
+                  aria-label="Search files"
                   placeholder="Search files and folders"
                   spellCheck={false}
                   value={search}
@@ -846,14 +943,24 @@ export function PgnDocument({
             </p>
           )}
           <GameList
+            path={path}
+            version={version}
+            previewHidden={previewHidden}
+            hidePreview={hidePreview}
+            chosen={chosen}
+            columns={columns}
+            openDatabase={(path, title) =>
+              app.tell("openDatabase", { path, title, background: false })
+            }
             selectBeforeOpen={selectBeforeOpen}
-            rows={file.rows}
+            empty={file.rows.length === 0}
+            matches={matches}
             query={gameView}
             onChange={setGameView}
             onOpen={(number, background) => void open(number, background)}
             deleting={deletion === "pending"}
             onDelete={
-              version === undefined
+              version === undefined || !answered("DeletePgnGame")
                 ? undefined
                 : (row) => setDeletion({ version, row })
             }

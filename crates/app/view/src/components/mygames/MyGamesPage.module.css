@@ -118,21 +118,15 @@
   font-size: var(--analysis-subtitle-size);
   font-weight: var(--list-head-weight);
 }
-.empty {
-  margin: 12px 0;
-  color: var(--file-line-color);
-}
 .refusal {
   color: var(--refusal-color);
 }
 
 .panel {
   display: grid;
-  gap: var(--game-data-name-gap);
+  gap: 10px;
   max-width: var(--user-content-width);
-  padding: 12px 0;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--list-line-color);
+  padding: var(--page-content-gap) 0;
 }
 .panel h2,
 .panel p {
@@ -144,7 +138,7 @@
 }
 .panel form {
   display: grid;
-  gap: var(--game-data-name-gap);
+  gap: 10px;
 }
 .panel p {
   overflow-wrap: anywhere;

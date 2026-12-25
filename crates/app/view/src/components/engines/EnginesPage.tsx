@@ -4,12 +4,11 @@ import {
   Cloud,
   Cpu,
   Download,
+  Ellipsis,
   FolderInput,
-  Globe,
   Gpu,
   HardDrive,
   Info,
-  Monitor,
   Plus,
   RefreshCw,
   Server,
@@ -18,15 +17,19 @@ import {
 } from "lucide-react";
 import {
   type KeyboardEvent,
+  type ReactNode,
   type SyntheticEvent,
+  use,
   useEffect,
   useId,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { type AnalysisTarget, Answered } from "../../component";
 import collection from "../../controls/CollectionPage.module.css";
-import type { MenuEntries } from "../../controls/Menu";
+import { DownloadProgress } from "../../controls/DownloadProgress";
+import { Menu, type MenuEntries, type MenuPoint } from "../../controls/Menu";
 import { ToolbarButton } from "../../controls/ToolbarButton";
 import type { CloudEngine } from "../../generated/CloudEngine";
 import type { DesktopRequest } from "../../generated/DesktopRequest";
@@ -38,9 +41,8 @@ import cinderLogo from "./cinder.png";
 import { EngineSettings } from "./EngineSettings";
 import styles from "./EnginesPage.module.css";
 import {
-  cloudDisclosure,
   cloudEngines,
-  preferCloud,
+  order as cloudServices,
   removeCloud,
   restoreCloud,
   useCloudEngines,
@@ -61,7 +63,6 @@ const {
   build: buildLabel,
   choice: buildChoice,
   size,
-  installed: installedLabel,
   requirement,
   rating,
   evidence,
@@ -70,7 +71,6 @@ const {
   moreEngines,
   extra,
   heading,
-  platform,
   cards,
   check: checkButton,
   status: statusMessage,
@@ -78,19 +78,20 @@ const {
   services,
   mark,
   monogram,
-  progress,
   engines,
   engine,
   toolbar,
-  install,
+  setup,
   empty,
   problem,
   ready,
+  controls: engineControls,
+  path: programPath,
+  recommended,
   defaultEngine,
   gear,
-  remove,
   confirmRemove,
-  notes,
+  cloudSwitch,
 } = styles;
 
 type Action = Extract<DesktopRequest, { type: "EngineInventory" }>["action"];
@@ -123,11 +124,6 @@ function subscribe(notify: () => void) {
   return () => {
     listeners.delete(notify);
   };
-}
-
-async function chooseLocal(path: string, isDefault: boolean) {
-  if (isDefault || (await change({ type: "SetDefault", path })))
-    preferCloud(undefined);
 }
 
 // Start reads the default asynchronously and returns only the engine's UCI name.
@@ -272,14 +268,19 @@ export function engineLabel(
   return name;
 }
 
+/** The engine that the player chose for a tile: a cloud engine or the path of a local one. */
+export const chosenEngines = new WeakMap<object, string>();
+
 export function EngineTools({
-  running,
-  toggle,
+  targets,
   add,
+  close,
+  showPage,
 }: {
-  running: boolean;
-  toggle: (() => void) | undefined;
-  add?: (() => void) | undefined;
+  targets: readonly AnalysisTarget[];
+  add: (() => object | undefined) | undefined;
+  close: (tiles: readonly object[]) => void;
+  showPage: () => void;
 }) {
   const {
     state,
@@ -292,37 +293,70 @@ export function EngineTools({
     inspect,
     dialog,
   } = useEngineSettings();
+  const { available } = useCloudEngines();
+  const answered = use(Answered);
+  const defaultKey = selected?.path;
+  const runs = (engine: string | undefined) =>
+    targets.filter(
+      ({ control }) => control?.running && control.engine === engine,
+    );
+  const idle = targets.filter(({ control }) => control && !control.running);
+  // Closes every tile that runs the engine, or starts it in an idle tile before opening another.
+  function switchEngine(engine: string | undefined) {
+    const running = runs(engine);
+    if (running.length > 0) {
+      return close(running.map(({ tile }) => tile));
+    }
+    const target =
+      idle.find(({ control }) => control?.engine === engine) ?? idle[0];
+    if (target) {
+      // Without any engine the tile only offers the setup, so the button closes it again.
+      if (engine === undefined && entries) return close([target.tile]);
+      target.reveal();
+      target.control?.start(engine);
+      return;
+    }
+    const tile = add?.();
+    if (tile && engine !== undefined) chosenEngines.set(tile, engine);
+  }
+  const running = runs(defaultKey).length > 0;
+  const possible = running || idle.length > 0 || add !== undefined;
   const label = running ? "Stop engine analysis" : "Start engine analysis";
-  const { preferred, available } = useCloudEngines();
   const loading =
     pending === "Start" ||
     (typeof pending === "object" && pending.type === "List");
   const labels = (entries ?? []).map((entry) => ({
     path: entry.path,
     name: engineLabel(entry, state.offers),
-    is_default: entry.is_default,
   }));
+  const choice = (engine: string) => {
+    const checked = runs(engine).length > 0;
+    return {
+      checked,
+      ...(engine === defaultKey && { shortcut: "Default" }),
+      disabled: !checked && idle.length === 0 && !add,
+      run: () => switchEngine(engine),
+    };
+  };
   const options: MenuEntries = [
     ...available.map((engine) => ({
       name: cloudEngines[engine].name,
       trailingIcon: Cloud,
-      checked: preferred === engine,
-      disabled: typeof pending === "object" && pending.type === "SetDefault",
-      run: () => preferCloud(engine),
+      ...choice(engine),
     })),
     ...(available.length > 0 ? [{ separator: "local" }] : []),
-    ...labels.map(({ name, path, is_default }) => ({
-      name:
-        available.some((engine) => cloudEngines[engine].name === name) ||
-        labels.some((entry) => entry.name === name && entry.path !== path)
-          ? `${name} · ${path}`
-          : name,
-      checked: !preferred && is_default,
-      disabled: busy,
-      run: () => {
-        void chooseLocal(path, is_default);
-      },
-    })),
+    ...labels.map(({ name, path }) => {
+      const entry = choice(path);
+      return {
+        ...entry,
+        name:
+          available.some((engine) => cloudEngines[engine].name === name) ||
+          labels.some((entry) => entry.name === name && entry.path !== path)
+            ? `${name} · ${path}`
+            : name,
+        disabled: entry.disabled || (!entry.checked && startBlocked),
+      };
+    }),
     ...(!selected
       ? [
           {
@@ -331,48 +365,37 @@ export function EngineTools({
             run: () => {},
           },
         ]
-      : []),
-    ...(selected || preferred
-      ? [
+      : [
           { separator: "options" },
           {
-            name: "Add engine tile",
-            disabled: !add || (!preferred && startBlocked),
-            run: () => add?.(),
+            name: "Engine settings…",
+            disabled: busy,
+            run: () => inspect(selected.path),
           },
-          ...(selected
-            ? [
-                {
-                  name: "Engine settings…",
-                  disabled: busy,
-                  run: () => inspect(selected.path),
-                },
-              ]
-            : []),
+        ]),
+    ...(answered("PickEnginePath")
+      ? [
+          { separator: "engines" },
+          {
+            name: "Add engine…",
+            disabled: busy,
+            run: () => change("Register"),
+          },
+          { name: "Install engine…", disabled: false, run: showPage },
         ]
       : []),
-    { separator: "engines" },
-    { name: "Add engine…", disabled: busy, run: () => change("Register") },
-    { name: "Install engine…", disabled: busy, run: () => change("Install") },
   ];
   return (
     <ToolbarButton
       icon={Cpu}
       label={label}
-      title={
-        preferred && !running
-          ? `Start ${cloudEngines[preferred].name}. ${cloudDisclosure(preferred)}`
-          : label
-      }
+      title={label}
       active={running}
       run={
-        !preferred &&
-        !running &&
-        pending !== undefined &&
-        !loading &&
-        startBlocked
+        !possible ||
+        (!running && pending !== undefined && !loading && startBlocked)
           ? undefined
-          : toggle
+          : () => switchEngine(defaultKey)
       }
       optionsLabel="Engine options"
       entries={options}
@@ -397,22 +420,62 @@ export function EngineTools({
   );
 }
 
-export function EngineSetup({ busy }: { busy: boolean }) {
+/** Installs an engine from the catalog without leaving the board. */
+export function EngineSetup({
+  state,
+  busy,
+}: {
+  state: Inventory;
+  busy: boolean;
+}) {
+  const [choice, setChoice] = useState<EngineOffer["engine"]>();
+  const { pending, retry } = state;
+  const offers = byRating(
+    (state.offers ?? []).filter(({ builds }) => builds.length > 0),
+  );
+  const downloading =
+    typeof pending === "object" && pending.type === "Download"
+      ? pending.engine
+      : undefined;
+  const shown = downloading ?? choice ?? retry;
+  const project = offers.find(({ engine }) => engine === shown) ?? offers[0];
   return (
-    <div className={toolbar}>
+    <div className={`${toolbar} ${setup}`}>
+      {project ? (
+        <CatalogEntry
+          project={project}
+          state={state}
+          busy={busy}
+          picker={
+            <label className={`${buildChoice} ${projectName}`}>
+              <strong>{project.name}</strong> {project.version}
+              <ChevronDown aria-hidden="true" />
+              <select
+                aria-label="Engine to install"
+                disabled={busy}
+                value={project.engine}
+                onChange={(event) =>
+                  setChoice(
+                    offers.find(({ engine }) => engine === event.target.value)
+                      ?.engine,
+                  )
+                }
+              >
+                {offers.map(({ engine, name, version }) => (
+                  <option key={engine} value={engine}>
+                    {name} {version}
+                  </option>
+                ))}
+              </select>
+            </label>
+          }
+        />
+      ) : (
+        <p>There is no engine to download for this computer.</p>
+      )}
       <button
         type="button"
-        className={install}
-        title="Copy a standalone program into zobrist"
-        disabled={busy}
-        onClick={() => change("Install")}
-      >
-        <FolderInput aria-hidden="true" />
-        Install engine…
-      </button>
-      <button
-        type="button"
-        title="Keep the program in its current folder"
+        title="Use a UCI program from this computer. It stays in its folder."
         disabled={busy}
         onClick={() => change("Register")}
       >
@@ -428,11 +491,12 @@ const variants = {
   Universal: "CPU · Universal",
   Dnnl: "CPU · DNNL",
   Cuda12: "GPU · CUDA 12",
+  Metal: "GPU · Metal",
 };
 
 const ratingList = {
   name: "CCRL 40/15",
-  computed: "18 December 2026",
+  computed: "24 December 2026",
   conditions:
     "40 moves in 15 minutes, scaled to an Intel i7-4770K. Ponder off, general opening book up to 12 moves.",
   source: "https://computerchess.org.uk/4040/rating_list_all.html",
@@ -443,16 +507,17 @@ type Rating = { elo: number; margin: number; games: number };
 // Elo depends on the list, the tested release and its conditions, so a rating
 // belongs to one project and release and never carries over to another.
 const ratings: Record<`${EngineOffer["engine"]} ${string}`, Rating> = {
-  "Stockfish 19": { elo: 3628, margin: 10, games: 1759 },
-  "Reckless 0.9.0": { elo: 3620, margin: 8, games: 3491 },
-  "PlentyChess 8.0.0": { elo: 3617, margin: 9, games: 2579 },
-  "Coda 0.9.5": { elo: 3612, margin: 14, games: 946 },
-  "Pawnocchio 2.0.1": { elo: 3611, margin: 8, games: 3024 },
-  "Hobbes 4.0": { elo: 3610, margin: 13, games: 1072 },
-  "Viridithas 20.0.0": { elo: 3610, margin: 8, games: 3060 },
-  "Crownd 1.0": { elo: 3608, margin: 17, games: 625 },
-  "Cinder 0.6.1": { elo: 3607, margin: 17, games: 1721 },
-  "Stormphrax 8.0.0": { elo: 3607, margin: 8, games: 3143 },
+  "Stockfish 19": { elo: 3628, margin: 10, games: 1805 },
+  "Reckless 0.9.0": { elo: 3620, margin: 8, games: 3529 },
+  "PlentyChess 8.0.0": { elo: 3616, margin: 9, games: 2616 },
+  "Coda 0.9.5": { elo: 3612, margin: 14, games: 994 },
+  "Pawnocchio 2.0.1": { elo: 3611, margin: 8, games: 3064 },
+  "Hobbes 4.0": { elo: 3610, margin: 13, games: 1159 },
+  "Viridithas 20.0.0": { elo: 3609, margin: 8, games: 3098 },
+  "Crownd 1.0": { elo: 3608, margin: 15, games: 803 },
+  "Cinder 0.6.1": { elo: 3607, margin: 11, games: 1760 },
+  "Stormphrax 8.0.0": { elo: 3607, margin: 8, games: 3181 },
+  "Berserk 14": { elo: 3600, margin: 9, games: 2266 },
 };
 
 function ratingOf({ engine, version }: EngineOffer): Rating | undefined {
@@ -474,10 +539,26 @@ const projects: Record<
   Crownd: { license: "GPL v3" },
   Cinder: { license: "GPL v3", logo: cinderLogo },
   Stormphrax: { license: "GPL v3" },
+  Berserk: { license: "GPL v3" },
 };
 
-function ProjectMark({ engine, name }: Pick<EngineOffer, "engine" | "name">) {
-  const { logo } = projects[engine];
+/**
+ * The featured engines come first, then the others from the strongest down. An engine without a
+ * download for this computer comes last.
+ */
+function byRating(offers: EngineOffer[]) {
+  const rank = (offer: EngineOffer) =>
+    offer.builds.length === 0
+      ? -1
+      : projects[offer.engine].featured
+        ? Number.POSITIVE_INFINITY
+        : (ratingOf(offer)?.elo ?? 0);
+  return offers.toSorted((a, b) =>
+    rank(a) === rank(b) ? 0 : rank(b) - rank(a),
+  );
+}
+
+function EngineMark({ logo, name }: { logo?: string; name: string }) {
   return logo ? (
     <img
       className={mark}
@@ -494,176 +575,43 @@ function ProjectMark({ engine, name }: Pick<EngineOffer, "engine" | "name">) {
   );
 }
 
-function DownloadProgress({ bytes }: { bytes: number }) {
-  const [received, setReceived] = useState(0);
-  const [stopping, setStopping] = useState(false);
-  useEffect(() => {
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    async function poll() {
-      try {
-        const answer = await ask({ type: "PollEngineDownload" });
-        if (active) setReceived(answer.received);
-      } catch {
-        // The installation request reports failures.
-      }
-      if (active) timer = setTimeout(poll, 300);
-    }
-    void poll();
-    return () => {
-      active = false;
-      clearTimeout(timer);
-    };
-  }, []);
-  const cancel = async () => {
-    setStopping(true);
-    try {
-      const result = await ask({ type: "CancelEngineDownload" });
-      if (!result.abandoned) setStopping(false);
-    } catch {
-      setStopping(false);
-    }
-  };
-  return (
-    <div role="status" className={progress}>
-      <span>
-        {received >= bytes
-          ? "Checking files and UCI…"
-          : stopping
-            ? "Cancelling…"
-            : `Downloading ${Math.floor((received / bytes) * 100)}%`}
-      </span>
-      <progress aria-label="Download" value={received} max={bytes} />
-      {received < bytes && (
-        <button
-          type="button"
-          disabled={stopping}
-          onClick={cancel}
-          aria-label="Cancel download"
-          title="Cancel download"
-        >
-          <X aria-hidden="true" />
-        </button>
-      )}
-    </div>
+function Rating({ project }: { project: EngineOffer }) {
+  const rated = ratingOf(project);
+  return rated ? (
+    <>
+      <strong>{rated.elo}</strong> Elo
+    </>
+  ) : (
+    "Unrated"
   );
 }
 
-function CatalogEntry({
+/** What the engine is good for, in one sentence that fits on a card. */
+function purpose(project: EngineOffer) {
+  if (project.engine === "Stockfish")
+    return "Checks your games and finds tactics. Needs no graphics card.";
+  if (project.engine === "Lc0")
+    return "Judges positions with a neural network. Runs best on a graphics card.";
+  return ratingOf(project)
+    ? "Almost as strong as Stockfish. Useful for a second opinion on a position."
+    : "Useful for a second opinion on a position.";
+}
+
+function AboutEngine({
   project,
-  state,
-  busy,
+  build,
 }: {
   project: EngineOffer;
-  state: Inventory;
-  busy: boolean;
+  build: EngineOffer["builds"][number] | undefined;
 }) {
-  const { engine, name, version, builds, installed, source } = project;
-  const { license, featured } = projects[engine];
-  const { pending, retry } = state;
-  const [choice, setChoice] = useState<EngineVariant>();
+  const { engine, name, version, source } = project;
+  const { license } = projects[engine];
   const dialog = useRef<HTMLDialogElement>(null);
   const stockfish = engine === "Stockfish";
   const leela = engine === "Lc0";
-  const download =
-    typeof pending === "object" &&
-    pending.type === "Download" &&
-    pending.engine === engine
-      ? pending
-      : undefined;
-  const selected = download?.variant ?? installed?.variant ?? choice;
-  const build = builds.find((item) => item.variant === selected) ?? builds[0];
-  const cuda = build?.variant === "Cuda12";
-  const action =
-    retry === engine ? "Retry" : installed?.update ? "Update" : "Install";
   const rated = ratingOf(project);
-  const Hardware = cuda ? Gpu : Cpu;
-  const controls = (
-    <div className={actions}>
-      {!build ? (
-        <span>
-          {leela && "Available for Windows x64. "}No package for{" "}
-          {project.platform}. Use Add engine…
-        </span>
-      ) : download ? (
-        <DownloadProgress bytes={build.bytes} />
-      ) : (
-        <>
-          <div className={buildLabel}>
-            <Hardware aria-hidden="true" />
-            {builds.length > 1 && !installed ? (
-              <label className={buildChoice}>
-                {variants[build.variant]} <ChevronDown aria-hidden="true" />
-                <select
-                  disabled={busy}
-                  aria-label={`${name} build`}
-                  value={build.variant}
-                  onChange={(event) =>
-                    setChoice(
-                      builds.find((item) => item.variant === event.target.value)
-                        ?.variant,
-                    )
-                  }
-                >
-                  {builds.map((item) => (
-                    <option key={item.variant} value={item.variant}>
-                      {variants[item.variant]}
-                      {item.variant === "Cuda12" ? " · NVIDIA RTX" : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              variants[build.variant]
-            )}
-            {(!installed || installed.update) && (
-              <span className={size}>
-                {Number((build.bytes / 1e6).toFixed(1))} MB
-              </span>
-            )}
-          </div>
-          {installed && !installed.update ? (
-            <span className={installedLabel}>
-              <Check aria-hidden="true" />
-              Installed
-            </span>
-          ) : (
-            <button
-              type="button"
-              disabled={busy}
-              aria-label={`${action} ${name}`}
-              onClick={() =>
-                change({ type: "Download", engine, variant: build.variant })
-              }
-            >
-              <Download aria-hidden="true" />
-              {action}
-            </button>
-          )}
-        </>
-      )}
-    </div>
-  );
-  const summary = (
+  return (
     <>
-      <ProjectMark engine={engine} name={name} />
-      <div>
-        <div className={projectName}>
-          <h3>
-            {name}
-            {leela && <span> (Lc0)</span>}
-          </h3>
-          <span>{version}</span>
-          {stockfish && build && <small>Recommended</small>}
-        </div>
-        {rated ? (
-          <span className={rating}>
-            ≈ <strong>{rated.elo}</strong> Elo · {ratingList.name}
-          </span>
-        ) : (
-          <span className={rating}>Unrated</span>
-        )}
-      </div>
       <button
         type="button"
         title={`About ${name}`}
@@ -695,9 +643,11 @@ function CatalogEntry({
           <p>
             {stockfish
               ? "The universal build selects CPU instructions at startup. Zobrist selects the package for your operating system and processor."
-              : leela
-                ? "The CPU build uses oneDNN. Choose CUDA 12 only for a compatible NVIDIA GPU. Both Windows packages include the neural network and runtime libraries."
-                : "Runs on the CPU. Zobrist selects the package for your operating system and processor."}
+              : build?.variant === "Metal"
+                ? "Uses the graphics processor of your Mac through Metal. The neural network is downloaded with it. This is the project's last release with a build for macOS."
+                : leela
+                  ? "The CPU build uses oneDNN. Choose CUDA 12 only for a compatible NVIDIA GPU. Both Windows packages include the neural network and runtime libraries."
+                  : "Runs on the CPU. Zobrist selects the package for your operating system and processor."}
           </p>
           <p>
             Downloads come directly from the project. Zobrist checks the package
@@ -733,34 +683,197 @@ function CatalogEntry({
       </dialog>
     </>
   );
-  if (!featured) {
+}
+
+/** Chooses a build and installs or updates it, or follows its download. */
+function InstallControls({
+  project,
+  state,
+  busy,
+  build,
+  choose,
+  terse,
+}: {
+  project: EngineOffer;
+  state: Inventory;
+  busy: boolean;
+  build: EngineOffer["builds"][number];
+  choose: (variant: EngineVariant | undefined) => void;
+  /** Leaves out the name of the only build for the processor. */
+  terse: boolean;
+}) {
+  const { engine, name, builds, installed } = project;
+  const { pending, retry } = state;
+  if (downloadOf(engine, pending))
+    return (
+      <DownloadProgress
+        bytes={build.bytes}
+        finishing="Checking files and UCI…"
+        poll={async () => (await ask({ type: "PollEngineDownload" })).received}
+        cancel={async () =>
+          (await ask({ type: "CancelEngineDownload" })).abandoned
+        }
+      />
+    );
+  const { variant } = build;
+  const action =
+    retry === engine ? "Retry" : installed?.update ? "Update" : "Install";
+  const Hardware = variant === "Cuda12" || variant === "Metal" ? Gpu : Cpu;
+  const several = builds.length > 1 && !installed;
+  const plain = terse && !several && Hardware === Cpu;
+  return (
+    <>
+      <div className={buildLabel}>
+        {!plain && <Hardware aria-hidden="true" />}
+        {several ? (
+          <label className={buildChoice}>
+            {variants[variant]} <ChevronDown aria-hidden="true" />
+            <select
+              disabled={busy}
+              aria-label={`${name} build`}
+              value={variant}
+              onChange={(event) =>
+                choose(
+                  builds.find((item) => item.variant === event.target.value)
+                    ?.variant,
+                )
+              }
+            >
+              {builds.map((item) => (
+                <option key={item.variant} value={item.variant}>
+                  {variants[item.variant]}
+                  {item.variant === "Cuda12" ? " · NVIDIA RTX" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          !plain && variants[variant]
+        )}
+        <span className={plain ? undefined : size}>
+          {Number((build.bytes / 1e6).toFixed(1))} MB
+        </span>
+      </div>
+      <button
+        type="button"
+        className={engine === "Stockfish" ? recommended : undefined}
+        disabled={busy}
+        aria-label={`${action} ${name}`}
+        onClick={() => change({ type: "Download", engine, variant })}
+      >
+        <Download aria-hidden="true" />
+        {action}
+      </button>
+    </>
+  );
+}
+
+function downloadOf(
+  engine: EngineOffer["engine"],
+  pending: Inventory["pending"],
+) {
+  return typeof pending === "object" &&
+    pending.type === "Download" &&
+    pending.engine === engine
+    ? pending
+    : undefined;
+}
+
+/** An engine that can be installed: on a card, in a row of the list, or alone in a tile. */
+function CatalogEntry({
+  project,
+  state,
+  busy,
+  picker,
+  onCard = false,
+}: {
+  project: EngineOffer;
+  state: Inventory;
+  busy: boolean;
+  /** Replaces the name where the entry stands alone and the player can turn to another engine. */
+  picker?: ReactNode;
+  onCard?: boolean;
+}) {
+  const { engine, name, version, builds } = project;
+  const { license, logo } = projects[engine];
+  const failure = state.retry === engine && state.error;
+  const [choice, setChoice] = useState<EngineVariant>();
+  const download = downloadOf(engine, state.pending);
+  const selected = download?.variant ?? choice;
+  const build = builds.find((item) => item.variant === selected) ?? builds[0];
+  const summary = (
+    <>
+      <EngineMark {...(logo && { logo })} name={name} />
+      <div>
+        {picker ?? (
+          <div className={projectName}>
+            <h3>{name}</h3>
+            <span>{version}</span>
+            {engine === "Stockfish" && build && <small>Recommended</small>}
+          </div>
+        )}
+        {picker && failure ? (
+          <span role="alert">{failure}</span>
+        ) : (
+          <span className={rating}>
+            <Rating project={project} />
+            {picker && ` · ${license}`}
+          </span>
+        )}
+      </div>
+      <AboutEngine project={project} build={build} />
+    </>
+  );
+  const controls = (
+    <div className={actions}>
+      {build ? (
+        <InstallControls
+          project={project}
+          state={state}
+          busy={busy}
+          build={build}
+          choose={setChoice}
+          terse={!picker}
+        />
+      ) : (
+        <span>No download for {project.platform}. Use Add engine…</span>
+      )}
+    </div>
+  );
+  const needs = build?.variant === "Cuda12" && !download && (
+    <p className={requirement}>
+      Requires a compatible NVIDIA GPU and CUDA 12 driver.
+    </p>
+  );
+  if (!onCard)
     return (
       <div className={extra} data-engine={engine}>
         {summary}
         {controls}
-        {retry === engine && state.error && <p role="alert">{state.error}</p>}
+        {needs}
+        {!picker && failure && <p role="alert">{failure}</p>}
       </div>
     );
-  }
   return (
     <article className={card} data-engine={engine} aria-label={name}>
       <div className={identity}>{summary}</div>
-      <p className={description}>
-        {stockfish
-          ? "Review your games and check tactics on the CPU. No dedicated graphics card needed."
-          : "Explore positions with neural search on your GPU or CPU. The required network is included."}
-      </p>
+      <p className={description}>{purpose(project)}</p>
+      {needs}
       {controls}
-      {cuda && !installed && !download && (
-        <p className={requirement}>
-          Requires a compatible NVIDIA GPU and CUDA 12 driver.
-        </p>
-      )}
     </article>
   );
 }
 
-function EngineCatalog({ state, busy }: { state: Inventory; busy: boolean }) {
+/** The engines without a card, closed until the player asks for them. */
+function MoreEngines({
+  offers,
+  state,
+  busy,
+}: {
+  offers: EngineOffer[];
+  state: Inventory;
+  busy: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLElement>(null);
@@ -782,77 +895,53 @@ function EngineCatalog({ state, busy }: { state: Inventory; busy: boolean }) {
     trigger.current?.focus();
     setExpanded(false);
   };
-  const { offers, pending } = state;
-  if (!offers?.length) return null;
-  const more = offers
-    .filter(
-      ({ engine, builds }) => !projects[engine].featured && builds.length > 0,
-    )
-    .sort((a, b) => (ratingOf(b)?.elo ?? 0) - (ratingOf(a)?.elo ?? 0));
-  const downloading =
-    typeof pending === "object" && pending.type === "Download"
-      ? more.find((offer) => offer.engine === pending.engine)
-      : undefined;
-  const entry = (project: EngineOffer) => (
-    <CatalogEntry
-      key={project.engine}
-      project={project}
-      state={state}
-      busy={busy}
-    />
+  if (offers.length === 0) return null;
+  const downloading = offers.find(({ engine }) =>
+    downloadOf(engine, state.pending),
   );
   return (
-    <section aria-label="Public engines">
-      <div className={heading}>
-        <h2>
-          <Globe aria-hidden="true" />
-          Public engines
-        </h2>
-        <span className={size}>Open source · Runs locally</span>
-        <span className={platform}>
-          <Monitor aria-hidden="true" />
-          {offers[0]?.platform}
-        </span>
-      </div>
-      <div className={cards}>
-        {offers.filter(({ engine }) => projects[engine].featured).map(entry)}
-      </div>
-      {more.length > 0 && (
-        <>
-          <button
-            ref={trigger}
-            type="button"
-            className={browse}
-            aria-expanded={expanded}
-            aria-controls={listId}
-            onKeyDown={collapseOnEscape}
-            onClick={(event) => {
-              event.currentTarget.focus();
-              setExpanded(!expanded);
-            }}
-          >
-            <ChevronDown aria-hidden="true" />
-            Browse more engines…
-            {!expanded && downloading && (
-              <span>Downloading {downloading.name}…</span>
-            )}
-          </button>
-          <section
-            ref={list}
-            id={listId}
-            className={moreEngines}
-            aria-label="More engines"
-            tabIndex={-1}
-            hidden={!expanded}
-            onKeyDown={collapseOnEscape}
-            onFocus={remember}
-            onClickCapture={remember}
-          >
-            {more.map(entry)}
-          </section>
-        </>
-      )}
-    </section>
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className={browse}
+        aria-expanded={expanded}
+        aria-controls={listId}
+        onKeyDown={collapseOnEscape}
+        onClick={(event) => {
+          event.currentTarget.focus();
+          setExpanded(!expanded);
+        }}
+      >
+        <ChevronDown aria-hidden="true" />
+        {offers.length === 1
+          ? "1 more engine"
+          : `${offers.length} more engines`}
+        {!expanded && downloading && (
+          <span>Downloading {downloading.name}…</span>
+        )}
+      </button>
+      <section
+        ref={list}
+        id={listId}
+        className={moreEngines}
+        aria-label="More engines"
+        tabIndex={-1}
+        hidden={!expanded}
+        onKeyDown={collapseOnEscape}
+        onFocus={remember}
+        onClickCapture={remember}
+      >
+        {offers.map((project) => (
+          <CatalogEntry
+            key={project.engine}
+            project={project}
+            state={state}
+            busy={busy}
+          />
+        ))}
+      </section>
+    </>
   );
 }
 
@@ -916,31 +1005,41 @@ function LocalEnginesHeader({
           <HardDrive aria-hidden="true" />
           Local engines
         </h2>
-        <button
-          type="button"
-          disabled={busy}
-          aria-haspopup="dialog"
-          onClick={() => addition.current?.showModal()}
-        >
-          <Plus aria-hidden="true" />
-          Add engine…
-        </button>
-        {offers.some((item) => item.builds.length > 0) && (
+        <span className={size}>
+          Run on this computer
+          {offers.some(ratingOf) && ` · Elo from ${ratingList.name}`}
+        </span>
+        <div className={engineControls}>
           <button
-            className={checkButton}
             type="button"
-            disabled={busy || checking}
-            onClick={check}
+            disabled={busy}
+            aria-haspopup="dialog"
+            onClick={() => addition.current?.showModal()}
           >
-            <RefreshCw aria-hidden="true" />
-            {checking ? "Checking…" : "Check for updates"}
+            <Plus aria-hidden="true" />
+            Add engine…
           </button>
-        )}
-        {updates.length > 1 && (
-          <button type="button" disabled={busy || checking} onClick={updateAll}>
-            Update all
-          </button>
-        )}
+          {offers.some((item) => item.builds.length > 0) && (
+            <button
+              className={checkButton}
+              type="button"
+              disabled={busy || checking}
+              onClick={check}
+            >
+              <RefreshCw aria-hidden="true" />
+              {checking ? "Checking…" : "Check for updates"}
+            </button>
+          )}
+          {updates.length > 1 && (
+            <button
+              type="button"
+              disabled={busy || checking}
+              onClick={updateAll}
+            >
+              Update all
+            </button>
+          )}
+        </div>
       </div>
       <dialog
         ref={addition}
@@ -1015,12 +1114,10 @@ const freeServices: Record<CloudEngine, boolean> = {
 
 function CloudEngineRow({
   service,
-  preferred,
-  busy,
+  on,
 }: {
   service: CloudEngine;
-  preferred: boolean;
-  busy: boolean;
+  on: boolean;
 }) {
   const information = useRef<HTMLDialogElement>(null);
   const { name, about: paragraphs } = cloudEngines[service];
@@ -1035,18 +1132,6 @@ function CloudEngineRow({
           stored analysis.
         </p>
       </div>
-      {preferred ? (
-        <span className={defaultEngine}>Default</span>
-      ) : (
-        <button
-          type="button"
-          aria-describedby={label}
-          disabled={busy}
-          onClick={() => preferCloud(service)}
-        >
-          Make default
-        </button>
-      )}
       <button
         type="button"
         className={gear}
@@ -1057,14 +1142,16 @@ function CloudEngineRow({
       >
         <Info aria-hidden="true" />
       </button>
-      <button
-        type="button"
-        className={remove}
-        aria-describedby={label}
-        onClick={() => removeCloud(service)}
-      >
-        Remove
-      </button>
+      <input
+        type="checkbox"
+        role="switch"
+        className={cloudSwitch}
+        aria-label={`Use ${name}`}
+        title={on ? "Turn off" : "Turn on"}
+        checked={on}
+        aria-checked={on}
+        onChange={() => (on ? removeCloud(service) : restoreCloud(service))}
+      />
       <dialog ref={information} className={about} aria-label={`About ${name}`}>
         <form method="dialog">
           <div className={projectName}>
@@ -1082,231 +1169,317 @@ function CloudEngineRow({
   );
 }
 
+/** The card of an engine on this computer, with everything the player can do with it. */
+function LocalEngine({
+  id,
+  entry,
+  project,
+  state,
+  busy,
+  reading,
+  active,
+  inspect,
+}: {
+  id: string;
+  entry: Entries[number];
+  /** The catalog project that this engine was installed from. */
+  project: EngineOffer | undefined;
+  state: Inventory;
+  busy: boolean;
+  reading: boolean;
+  active: boolean;
+  inspect: (path: string, name?: string) => Promise<void>;
+}) {
+  const { path, installed, test, is_default } = entry;
+  const { pending } = state;
+  const [removing, setRemoving] = useState(false);
+  const cancelRemoval = useRef<HTMLButtonElement>(null);
+  const [menu, setMenu] = useState<{
+    point: MenuPoint;
+    trigger: HTMLButtonElement;
+  }>();
+  const testing =
+    typeof pending === "object" &&
+    pending.type === "Test" &&
+    pending.path === path;
+  const name = project?.name ?? entry.name;
+  const logo = project && projects[project.engine].logo;
+  const build = project?.builds.find(
+    ({ variant }) => variant === project.installed?.variant,
+  );
+  const updating =
+    project &&
+    build &&
+    (project.installed?.update || downloadOf(project.engine, pending));
+  const reported =
+    !project && test?.type === "Ready"
+      ? [test.name, test.author].filter(Boolean).join(" · ")
+      : "";
+  return (
+    <li
+      className={card}
+      data-default={is_default}
+      onKeyDown={(event) => {
+        if (removing && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          cancelRemoval.current?.focus();
+          setRemoving(false);
+        }
+      }}
+    >
+      <div className={identity}>
+        <EngineMark {...(logo && { logo })} name={name} />
+        <div title={path} id={id}>
+          <div className={projectName}>
+            <strong>{name}</strong>
+            {project && <span>{project.installed?.version}</span>}
+            {is_default && <span className={defaultEngine}>Default</span>}
+          </div>
+          <span className={rating}>
+            {project ? (
+              <Rating
+                project={{
+                  ...project,
+                  version: project.installed?.version ?? project.version,
+                }}
+              />
+            ) : (
+              reported || "Your own program"
+            )}
+          </span>
+        </div>
+        {project && <AboutEngine project={project} build={build} />}
+      </div>
+      {project ? (
+        <p className={description}>{purpose(project)}</p>
+      ) : (
+        <p className={`${description} ${programPath}`}>
+          <bdi>{path}</bdi>
+        </p>
+      )}
+      {updating && (
+        <div className={actions}>
+          <InstallControls
+            project={project}
+            state={state}
+            busy={busy}
+            build={build}
+            choose={() => {}}
+            terse
+          />
+        </div>
+      )}
+      <div className={actions}>
+        {removing ? (
+          <span role="status">
+            Remove from list? The program stays on disk.
+          </span>
+        ) : reading ? (
+          <span role="status">Reading settings…</span>
+        ) : testing ? (
+          <span role="status">Testing the UCI connection…</span>
+        ) : test?.type === "Ready" ? (
+          <span className={ready} role="status">
+            <Check aria-hidden="true" />
+            Ready
+          </span>
+        ) : test?.type === "Failed" ? (
+          <span role="alert">{test.message}</span>
+        ) : (
+          <span>{installed || project ? "Installed" : "Linked"}</span>
+        )}
+        <div className={engineControls}>
+          {removing ? (
+            <button
+              type="button"
+              className={confirmRemove}
+              disabled={busy}
+              aria-describedby={id}
+              onClick={() => {
+                setRemoving(false);
+                void change({ type: "Remove", path });
+              }}
+            >
+              Remove
+            </button>
+          ) : (
+            <>
+              {!is_default && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-describedby={id}
+                  onClick={() => change({ type: "SetDefault", path })}
+                >
+                  Make default
+                </button>
+              )}
+              <button
+                type="button"
+                className={gear}
+                aria-label={`Settings for ${name}`}
+                title={`Settings for ${name}`}
+                aria-haspopup="dialog"
+                aria-describedby={id}
+                disabled={busy && !reading}
+                aria-disabled={busy}
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  void inspect(path, project?.name);
+                }}
+              >
+                <Settings aria-hidden="true" />
+              </button>
+            </>
+          )}
+          {/* One element for both, so that Cancel returns the focus to the menu button. */}
+          <button
+            type="button"
+            ref={cancelRemoval}
+            className={removing ? undefined : gear}
+            disabled={busy && !removing}
+            aria-label={removing ? undefined : `More for ${name}`}
+            title={removing ? undefined : `More for ${name}`}
+            aria-haspopup={removing ? undefined : "menu"}
+            aria-describedby={id}
+            onClick={(event) => {
+              const trigger = event.currentTarget;
+              trigger.focus();
+              if (removing) {
+                setRemoving(false);
+                return;
+              }
+              const { left, bottom } = trigger.getBoundingClientRect();
+              setMenu({ point: { x: left, y: bottom }, trigger });
+            }}
+          >
+            {removing ? "Cancel" : <Ellipsis aria-hidden="true" />}
+          </button>
+        </div>
+      </div>
+      {menu && active && (
+        <Menu
+          name={`More for ${name}`}
+          placement={{ point: menu.point }}
+          entries={[
+            {
+              name: "Test connection",
+              disabled: busy,
+              run: () => change({ type: "Test", path }),
+            },
+            {
+              name: "Remove from list…",
+              disabled: busy,
+              run: () => setRemoving(true),
+            },
+          ]}
+          onClose={(reason) => {
+            if (reason === "dismiss") menu.trigger.focus();
+            setMenu(undefined);
+          }}
+        />
+      )}
+    </li>
+  );
+}
+
 export function EnginesPage({
   active = true,
 }: {
   active?: boolean | undefined;
 }) {
-  const {
-    state,
-    entries,
-    pending,
-    error,
-    busy,
-    reading,
-    editing,
-    inspect,
-    dialog,
-  } = useEngineSettings(true);
-  const [removing, setRemoving] = useState<string>();
-  const cancelRemoval = useRef<HTMLButtonElement>(null);
-  const { preferred, removed, available } = useCloudEngines();
-  const testing =
-    typeof pending === "object" && pending.type === "Test"
-      ? pending.path
-      : undefined;
+  const { state, entries, error, busy, reading, editing, inspect, dialog } =
+    useEngineSettings(true);
+  const { removed } = useCloudEngines();
+  const offers = state.offers ?? [];
+  const available = byRating(
+    offers.filter(
+      ({ engine, builds, installed }) =>
+        !installed && (builds.length > 0 || projects[engine].featured),
+    ),
+  );
+  // Two cards fill a row, so a player with fewer engines also sees what to install next.
+  const suggested = available
+    .filter(({ builds }) => builds.length > 0)
+    .slice(0, Math.max(0, 2 - (entries?.length ?? 0)));
   return (
     <section className={panel} aria-label="Engines">
-      <EngineCatalog state={state} busy={busy} />
-      <LocalEnginesHeader offers={state.offers ?? []} busy={busy} />
-      {error && !editing && (
-        <p className={problem}>
-          <span role="alert">{error}</span>{" "}
-          {!entries && (
-            <button
-              type="button"
-              className="actionButton"
-              disabled={busy}
-              onClick={readEngines}
-            >
-              Retry
-            </button>
-          )}
-        </p>
-      )}
-      {entries?.length === 0 && (
-        <div className={empty}>
-          <Cpu aria-hidden="true" />
-          <p>No local engines yet</p>
-          <span>
-            Install an engine above or add a UCI program from your computer.
-          </span>
-        </div>
-      )}
-      {entries && entries.length > 0 && (
-        <ul className={engines}>
-          {entries.map(({ name, path, installed, test, is_default }, index) => {
-            const active = is_default && !preferred;
-            const confirming = removing === path;
-            const project = state.offers?.find(
-              (item) => item.installed?.path === path,
-            );
-            return (
-              <li
-                key={path}
-                data-default={active}
-                onKeyDown={(event) => {
-                  if (confirming && event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    cancelRemoval.current?.focus();
-                    setRemoving(undefined);
-                  }
-                }}
+      <section aria-label="Local engines">
+        <LocalEnginesHeader offers={offers} busy={busy} />
+        {error && !editing && (
+          <p className={problem}>
+            <span role="alert">{error}</span>{" "}
+            {!entries && (
+              <button
+                type="button"
+                className="actionButton"
+                disabled={busy}
+                onClick={readEngines}
               >
-                {project && (
-                  <ProjectMark engine={project.engine} name={project.name} />
-                )}
-                <div className={engine} title={path} id={`engine-${index}`}>
-                  <strong>
-                    {project
-                      ? `${project.name} ${project.installed?.version}`
-                      : name}
-                  </strong>
-                  <small>
-                    {project?.installed
-                      ? variants[project.installed.variant]
-                      : installed
-                        ? "Installed"
-                        : "Linked"}
-                  </small>
-                  {!project && (
-                    <span>
-                      <bdi>{path}</bdi>
-                    </span>
-                  )}
-                  {reading === path && (
-                    <div role="status">Reading settings…</div>
-                  )}
-                  {testing !== path && test?.type === "Ready" && (
-                    <div className={ready} role="status">
-                      <Check aria-hidden="true" />
-                      {["UCI ready", test.name, test.author]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </div>
-                  )}
-                  {testing !== path && test?.type === "Failed" && (
-                    <div role="alert">{test.message}</div>
-                  )}
-                </div>
-                {confirming ? (
-                  <>
-                    <span role="status">Remove from list?</span>
-                    <button
-                      type="button"
-                      className={confirmRemove}
-                      disabled={busy}
-                      aria-describedby={`engine-${index}`}
-                      onClick={() => {
-                        setRemoving(undefined);
-                        void change({ type: "Remove", path });
-                      }}
-                    >
-                      Remove
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {active ? (
-                      <span className={defaultEngine}>Default</span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-describedby={`engine-${index}`}
-                        onClick={() => chooseLocal(path, is_default)}
-                      >
-                        Make default
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      aria-describedby={`engine-${index}`}
-                      onClick={() => change({ type: "Test", path })}
-                    >
-                      {testing === path ? "Testing…" : "Test"}
-                    </button>
-                    <button
-                      type="button"
-                      className={gear}
-                      aria-label={`Settings for ${project?.name ?? name}`}
-                      title={`Settings for ${project?.name ?? name}`}
-                      aria-haspopup="dialog"
-                      aria-describedby={`engine-${index}`}
-                      disabled={busy && reading !== path}
-                      aria-disabled={busy}
-                      onClick={(event) => {
-                        event.currentTarget.focus();
-                        void inspect(path, project?.name);
-                      }}
-                    >
-                      <Settings aria-hidden="true" />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  ref={confirming ? cancelRemoval : undefined}
-                  className={confirming ? undefined : remove}
-                  disabled={busy && !confirming}
-                  aria-describedby={`engine-${index}`}
-                  onClick={(event) => {
-                    event.currentTarget.focus();
-                    setRemoving(confirming ? undefined : path);
-                  }}
-                >
-                  {confirming ? "Cancel" : "Remove"}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {entries && entries.length > 0 && (
-        <div className={notes}>
-          <div>
-            Test checks the UCI connection. Remove leaves the program on disk.
+                Retry
+              </button>
+            )}
+          </p>
+        )}
+        {entries?.length === 0 && suggested.length === 0 && (
+          <div className={empty}>
+            <Cpu aria-hidden="true" />
+            <p>No local engines yet</p>
+            <span>Add a UCI program from your computer.</span>
           </div>
+        )}
+        <div className={cards}>
+          {entries && entries.length > 0 && (
+            <ul className={engines}>
+              {entries.map((entry, index) => (
+                <LocalEngine
+                  key={entry.path}
+                  id={`engine-${index}`}
+                  entry={entry}
+                  project={offers.find(
+                    ({ installed }) => installed?.path === entry.path,
+                  )}
+                  state={state}
+                  busy={busy}
+                  reading={reading === entry.path}
+                  active={active}
+                  inspect={inspect}
+                />
+              ))}
+            </ul>
+          )}
+          {suggested.map((project) => (
+            <CatalogEntry
+              key={project.engine}
+              project={project}
+              state={state}
+              busy={busy}
+              onCard
+            />
+          ))}
         </div>
-      )}
+        <MoreEngines
+          offers={available.filter((offer) => !suggested.includes(offer))}
+          state={state}
+          busy={busy}
+        />
+      </section>
       <section aria-label="Cloud engines">
         <div className={heading}>
           <h2>
             <Cloud aria-hidden="true" />
             Cloud engines
           </h2>
-          {removed.map((service) => (
-            <button
-              key={service}
-              type="button"
-              onClick={() => restoreCloud(service)}
-            >
-              <Plus aria-hidden="true" />
-              Add {cloudEngines[service].name}
-            </button>
-          ))}
         </div>
-        {available.length > 0 && (
-          <div className={services}>
-            {available.map((service) => (
-              <CloudEngineRow
-                key={service}
-                service={service}
-                preferred={preferred === service}
-                busy={
-                  typeof pending === "object" && pending.type === "SetDefault"
-                }
-              />
-            ))}
-          </div>
-        )}
-        <div className={notes}>
-          <div>
-            Remove takes a cloud engine out of the engine menu and stops its
-            lookups. Add it back here at any time.
-          </div>
+        <div className={services}>
+          {cloudServices.map((service) => (
+            <CloudEngineRow
+              key={service}
+              service={service}
+              on={!removed.includes(service)}
+            />
+          ))}
         </div>
       </section>
       <section aria-label="Remote engines">

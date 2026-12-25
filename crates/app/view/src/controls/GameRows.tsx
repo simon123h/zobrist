@@ -1,13 +1,14 @@
-import {
-  type ReactNode,
-  useContext,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { CloseTile } from "../component";
+import { type ReactNode, use, useLayoutEffect, useRef, useState } from "react";
+import { Answered } from "../component";
+import type { DesktopRequest } from "../generated/DesktopRequest";
 import type { GameRow } from "../generated/GameRow";
-import { Menu, type MenuAction, type MenuPoint } from "./Menu";
+import {
+  Menu,
+  type MenuAction,
+  type MenuGroup,
+  type MenuPoint,
+  type Submenu,
+} from "./Menu";
 
 export type GameSelection = {
   anchor: number;
@@ -70,32 +71,65 @@ export function gamesFor(
   return rows.filter((row) => numbers.has(row.number));
 }
 
+/** Copies the rows as a table, for a spreadsheet. */
+export async function copyRows(
+  rows: GameRow[],
+  columns: readonly GameColumn[],
+) {
+  await navigator.clipboard.writeText(
+    rows
+      .map((row) =>
+        [row.number, ...columns.map((column) => row[column] ?? "–")].join("\t"),
+      )
+      .join("\n"),
+  );
+  return rows.length === 1 ? "Copied row" : `Copied ${rows.length} rows`;
+}
+
+/** Each action with a request that no other action sends. */
 const gameActions = [
-  ["Copy", "Copy game", "Copy selected games"],
-  ["Export", "Export game…", "Export selected games…"],
-  ["Print", "Print game…", "Print selected games…"],
-  ["Train", "Train with game…", "Train with selected games…"],
-  ["Analyse", "Analyse game…", "Analyse selected games…"],
-] as const;
+  ["Copy", "Copy game", "Copy selected games", "UseDatabaseGames"],
+  ["Export", "Export game…", "Export selected games…", "PickPgnPath"],
+  ["Print", "Print game…", "Print selected games…", "ReadDatabaseGames"],
+  [
+    "Train",
+    "Train with game…",
+    "Train with selected games…",
+    "PickNewDatabasePath",
+  ],
+  [
+    "Analyse",
+    "Analyse game…",
+    "Analyse selected games…",
+    "AnalyseDatabaseGames",
+  ],
+] as const satisfies [string, string, string, DesktopRequest["type"]][];
 export type GameAction = (typeof gameActions)[number][0];
 
 /** What a menu offers for the selected games, or for a single game outside the selection. */
 export function gameEntries({
   selected,
+  answered,
+  boards = [],
   act,
   copy,
 }: {
   selected: boolean;
+  answered: (type: DesktopRequest["type"]) => boolean;
+  boards?: (MenuAction | Submenu)[] | undefined;
   act?: (action: GameAction) => void;
   copy?: () => void;
-}): MenuAction[] {
+}): (MenuAction | Submenu)[] {
   return [
+    ...boards,
     ...(act
-      ? gameActions.map(([action, one, several]) => ({
-          name: selected ? several : one,
-          disabled: false,
-          run: () => act(action),
-        }))
+      ? gameActions
+          .filter(([, , , needed]) => answered(needed))
+          .map(([action, one, several]) => ({
+            name: selected ? several : one,
+            disabled: false,
+            run: () => act(action),
+          }))
       : []),
     ...(copy
       ? [
@@ -112,18 +146,21 @@ export function gameEntries({
 
 /** A column after the number, which every list shows because its cell opens the game. */
 export type GameColumn = Exclude<keyof GameRow, "number">;
-export const basicColumns: readonly GameColumn[] = [
+export const basicColumns = [
   "white",
   "black",
   "result",
   "date",
   "event",
-];
+] as const satisfies readonly GameColumn[];
 
 type Props = {
   rows: GameRow[];
-  renderEvent?: (row: GameRow) => ReactNode;
+  /** Draws the last column, which can hold more than its text. */
+  renderLast?: (row: GameRow, text: string) => ReactNode;
   columns?: readonly GameColumn[];
+  /** A last column that the games themselves do not hold. */
+  lastColumn?: ((number: number) => string) | undefined;
   inactive?: boolean;
   selectBeforeOpen?: boolean;
   open: (number: number, background?: boolean) => void;
@@ -132,7 +169,11 @@ type Props = {
         selection: GameSelection | undefined;
         select: (next: GameSelection) => void;
         copy: (number: number) => void;
-        act: (number: number, action: GameAction) => void;
+        act?: (number: number, action: GameAction) => void;
+        /** The first entries for a game, like those that insert or cite it on an open board. */
+        boards?: (number: number) => (MenuAction | Submenu)[];
+        /** More entries for the menu of a game. */
+        group?: ((number: number) => MenuGroup) | undefined;
         showPreview?: () => void;
       }
     | undefined;
@@ -152,17 +193,20 @@ export function GameLine({
         select: (event: Modifiers) => void;
         copy?: () => void;
         act?: (action: GameAction) => void;
+        boards?: (MenuAction | Submenu)[] | undefined;
+        group?: MenuGroup | undefined;
         preview?: () => void;
       }
     | undefined;
   children: ReactNode;
   open: (background: boolean) => void;
 }) {
+  const answered = use(Answered);
   const [menu, setMenu] = useState<{
     point: MenuPoint;
     trigger: HTMLElement;
+    submenu?: string | null;
   }>();
-  const closeTile = useContext(CloseTile);
   const Element = button ? "button" : "tr";
   return (
     <>
@@ -208,7 +252,11 @@ export function GameLine({
       {menu && (
         <Menu
           name="Game actions"
-          placement={{ point: menu.point }}
+          placement={{
+            point: menu.point,
+            submenu: menu.submenu ?? null,
+            onSubmenu: (submenu) => setMenu({ ...menu, submenu }),
+          }}
           entries={[
             ...(row?.preview
               ? [{ name: "Preview game", disabled: false, run: row.preview }]
@@ -223,13 +271,8 @@ export function GameLine({
               disabled: false,
               run: () => open(true),
             },
-            ...(row ? gameEntries(row) : []),
-            ...(closeTile
-              ? [
-                  { separator: "tile" },
-                  { name: "Close tile", disabled: false, run: closeTile },
-                ]
-              : []),
+            ...(row ? gameEntries({ ...row, answered }) : []),
+            ...(row?.group ? [row.group] : []),
           ]}
           onClose={(reason) => {
             setMenu(undefined);
@@ -245,8 +288,9 @@ export function GameLine({
 export function GameRows({
   rows,
   open,
-  renderEvent,
+  renderLast,
   columns = basicColumns,
+  lastColumn,
   inactive,
   browse,
   selectBeforeOpen,
@@ -286,7 +330,11 @@ export function GameRows({
                       selectGames(rows, selection, row.number, event),
                     ),
                   copy: () => browse.copy(row.number),
-                  act: (action) => browse.act(row.number, action),
+                  ...(browse.act && {
+                    act: (action) => browse.act?.(row.number, action),
+                  }),
+                  boards: browse.boards?.(row.number),
+                  group: browse.group?.(row.number),
                   preview: () => {
                     browse.select(selectGames(rows, selection, row.number, {}));
                     browse.showPreview?.();
@@ -342,11 +390,12 @@ export function GameRows({
           </td>
           {columns.map((column) => (
             <td key={column}>
-              {column === "event" && renderEvent
-                ? renderEvent(row)
+              {column === columns.at(-1) && renderLast
+                ? renderLast(row, row[column] ?? "–")
                 : (row[column] ?? "–")}
             </td>
           ))}
+          {lastColumn && <td>{lastColumn(row.number)}</td>}
         </GameLine>
       ))}
     </tbody>

@@ -183,6 +183,11 @@ pub enum ExplorerAnswer {
         /// Selected examples, never a full result set.
         games: Vec<ExplorerExample>,
     },
+    /// Only the player can go on, by signing in to Lichess.
+    SignInNeeded {
+        /// Lichess no longer accepts the connection saved on this device.
+        expired: bool,
+    },
     /// The account, position or service is unavailable.
     Refused {
         /// A message without any credentials.
@@ -216,14 +221,13 @@ impl ExplorerBoard {
         games: &SharedGames,
         directory: &Path,
         frozen: Option<FrozenPosition>,
-    ) -> Result<(Chess, String), &'static str> {
+    ) -> Result<(Chess, Option<String>), &'static str> {
         let position = match frozen {
             Some(FrozenPosition(position)) => position,
             None => self.position(&games.games.blocking_lock()).ok_or(CHANGED)?,
         };
         let token = explorer_token(directory)
-            .map_err(|_| "Could not read the Lichess account. Check User.")?
-            .ok_or(CONNECT)?;
+            .map_err(|_| "Could not read the Lichess account. Check User.")?;
         Ok((position, token))
     }
 }
@@ -242,7 +246,8 @@ impl ExplorerTarget {
         };
         let frozen = self.position_fen.is_some();
         let (position, token) = match self.board.start(games, directory, self.position_fen) {
-            Ok(start) => start,
+            Ok((position, Some(token))) => (position, token),
+            Ok((_, None)) => return refused(CONNECT),
             Err(reason) => return refused(reason),
         };
         let game = match fetch(self.board.source(), &self.id.0, &token) {
@@ -287,7 +292,8 @@ impl ExplorerQuery {
             reason: reason.to_owned(),
         };
         let (position, token) = match self.board.start(games, directory, None) {
-            Ok(start) => start,
+            Ok((position, Some(token))) => (position, token),
+            Ok((_, None)) => return ExplorerAnswer::SignInNeeded { expired: false },
             Err(reason) => return refused(reason),
         };
         let fen = Fen::from_position(&position, EnPassantMode::Legal).to_string();
@@ -300,9 +306,8 @@ impl ExplorerQuery {
         }
         match result {
             Ok(result) => continuations(&position, result).unwrap_or_else(|| refused(UNAVAILABLE)),
-            Err(error @ (FetchError::Unauthorized | FetchError::RateLimited)) => {
-                refused(&error.to_string())
-            }
+            Err(FetchError::Unauthorized) => ExplorerAnswer::SignInNeeded { expired: true },
+            Err(error @ FetchError::RateLimited) => refused(&error.to_string()),
             Err(_) => refused(UNAVAILABLE),
         }
     }
@@ -466,23 +471,23 @@ mod tests {
         };
         assert_eq!(
             query().lookup(&games, &directory, |_, _, _| unreachable!()),
-            refused("Connect Lichess in User to use the opening explorer.")
+            ExplorerAnswer::SignInNeeded { expired: false }
         );
         let grant = br#"{"lichess":{"id":"rook","username":"Rook","token":"fixture-only"}}"#;
         fs::write(&accounts, grant)?;
-        for (error, message) in [
+        for (error, answer) in [
             (
                 FetchError::RateLimited,
-                "Too many requests. Try again later.",
+                refused("Too many requests. Try again later."),
             ),
             (
                 FetchError::Unauthorized,
-                "Reconnect Lichess in User to use the opening explorer.",
+                ExplorerAnswer::SignInNeeded { expired: true },
             ),
         ] {
             assert_eq!(
                 query().lookup(&games, &directory, |_, _, _| Err(error)),
-                refused(message)
+                answer
             );
         }
         let answer = query().lookup(&games, &directory, |filters, fen, token| {
@@ -548,7 +553,12 @@ mod tests {
             br#"{"lichess":{"id":"rook","username":"Rook","token":"fixture-only"}}"#,
         )?;
         let games = SharedGames::default();
-        let start = games.games.blocking_lock().open_pgn("1. e4 e5 *").unwrap();
+        let start = games
+            .games
+            .blocking_lock()
+            .open_pgn("1. e4 e5 *")
+            .0
+            .unwrap();
         let navigate = |place| {
             games.games.blocking_lock().answer(Request::GoTo {
                 game: start.game,
@@ -569,7 +579,7 @@ mod tests {
         };
         let fetch = |text: &str| {
             let mut reader = Games::default();
-            let opened = reader.open_pgn(text).unwrap();
+            let opened = reader.open_pgn(text).0.unwrap();
             Ok(reader.open_games[&opened.game].editor.game().clone())
         };
         let missing = target().open(&games, &directory, |_, _, _| fetch("1. d4 d5 1-0"));
@@ -608,7 +618,7 @@ mod tests {
     #[test]
     fn explorer_click_cannot_play_a_still_legal_move_after_navigation() {
         let mut games = crate::ipc::Games::default();
-        let opened = games.open_pgn("1. e4 e5 *").unwrap();
+        let opened = games.open_pgn("1. e4 e5 *").0.unwrap();
         let result =
             serde_json::to_value(continuations(&Chess::default(), fixture("d2d4"))).unwrap();
         let mut click = result["moves"][0]["play"].clone();

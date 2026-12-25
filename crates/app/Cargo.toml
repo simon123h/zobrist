@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[lib]
+# A phone loads the app as a library.
+crate-type = ["cdylib", "rlib"]
+
 [lints]
 workspace = true
 
@@ -21,6 +25,7 @@ flate2 = "1.1.11"
 getrandom = "0.4.3"
 hex = "0.4.3"
 httparse = "1.10.1"
+keyring-core = "1.1.1"
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 same-file = "1.0.6"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -28,8 +33,10 @@ serde_json = "1.0.154"
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.1"
 shakmaty = "0.30.2"
+shakmaty-syzygy = "0.28.1"
+sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "system"] }
 tar = { version = "0.4", default-features = false }
-tauri = "2.12.7"
+tauri = { version = "2.12.7", features = [] }
 tauri-plugin-dialog = "2.8.4"
 tauri-plugin-wdio-webdriver = { version = "1.5.1", optional = true }
 tempfile = "3.27.0"
@@ -37,19 +44,39 @@ ts-rs = "12.0.1"
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
 url = "2.5.9"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-zobrist-core = { path = "../core", version = "0.4.0" }
-zobrist-engine = { path = "../engine", version = "0.4.0" }
-zobrist-online = { path = "../online", version = "0.4.0" }
-zobrist-store = { path = "../store", version = "0.4.0" }
+zobrist-board = { path = "../board", version = "0.5.0" }
+zobrist-core = { path = "../core", version = "0.5.0" }
+zobrist-engine = { path = "../engine", version = "0.5.0" }
+zobrist-online = { path = "../online", version = "0.5.0" }
+zobrist-store = { path = "../store", version = "0.5.0" }
 
 # WebKitGTK takes the paper size from its print operation and ignores the one in the stylesheet.
 # Tauri already builds both crates.
 [target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service-keyring-store = { version = "1.1.0", features = ["crypto-rust"] }
 gtk = "0.18.2"
 webkit2gtk = "2.0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+
+# A phone gets no links from other programs yet.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-deep-link = "2.6.3"
+
+# macOS hands a link to the running app by itself.
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = { version = "2.5.5", features = ["deep-link"] }
+
+# Android offers no TLS library to native code, so the app brings one.
+[target.'cfg(target_os = "android")'.dependencies]
+native-tls = { version = "0.2", features = ["vendored"] }
 
 [dev-dependencies]
 tauri = { version = "2.12.7", features = ["test"] }
 
 [build-dependencies]
-tauri-build = "2.7.6"
+tauri-build = { version = "2.7.6", features = [] }

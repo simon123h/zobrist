@@ -33,10 +33,10 @@ export function KeyboardShortcuts() {
     {
       title: "Current move in visible notation",
       rows: [
-        ["Comment after move", "C"],
-        ["Comment before move", "Shift+C"],
-        ["Toggle good move", "!"],
-        ["Toggle mistake", "?"],
+        ["Comment after move", "C", `${primary}+A`],
+        ["Comment before move", "Shift+C", `${primary}+Shift+A`],
+        ["Choose a move symbol", "!", "?"],
+        ["Choose a position symbol", "="],
       ],
     },
     {

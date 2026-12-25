@@ -1,0 +1,34 @@
+.plan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--user-caption-gap) var(--user-row-gap);
+  margin-top: var(--user-caption-gap);
+  color: var(--version-line-color);
+}
+
+/* A long storage limit does not fit beside its bar on a phone. */
+.plan :global(.storage) {
+  white-space: normal;
+}
+.plan [role="alert"] {
+  color: var(--refusal-color);
+}
+
+.licenses h2 {
+  margin: 0;
+  font-size: var(--collection-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.licenses a {
+  color: var(--analysis-accent);
+}
+
+/* The three answers do not fit beside each other on a phone. */
+.answers {
+  flex-wrap: wrap;
+}
+.answers button {
+  white-space: nowrap;
+}

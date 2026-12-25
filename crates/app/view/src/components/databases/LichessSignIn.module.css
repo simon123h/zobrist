@@ -1,0 +1,39 @@
+.signIn {
+  display: grid;
+  justify-items: start;
+  gap: var(--files-toolbar-gap);
+  padding: var(--annotation-panel-padding);
+  color: var(--file-line-color);
+  text-align: left;
+  white-space: normal;
+}
+
+.signIn p {
+  margin: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.signIn [role="alert"] {
+  color: var(--refusal-color);
+}
+
+/* The heading of a comparison has buttons of its own, which these outweigh. */
+div.signIn button {
+  width: auto;
+  min-height: var(--button-height);
+  padding: 0 var(--tile-text-margin);
+  border: 1px solid var(--button-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--button-background-color);
+  color: var(--text-color);
+  font: inherit;
+  cursor: pointer;
+}
+
+div.signIn button[data-main]:enabled {
+  border-color: var(--analysis-accent);
+  background: var(--analysis-tint);
+  color: var(--analysis-accent);
+  font-weight: var(--top-bar-name-weight);
+}

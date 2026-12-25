@@ -108,6 +108,7 @@ export function GameBoard({
   bottomSide,
   flip,
   focused,
+  asked,
   goTo,
   children,
 }: {
@@ -115,6 +116,8 @@ export function GameBoard({
   bottomSide: Side;
   flip: { name: string; run: () => void };
   focused: boolean;
+  /** The place that the player already asked for while the picture shows an earlier one. */
+  asked?: number[] | undefined;
   goTo: (place: number[]) => void;
   children: ReactNode;
 }) {
@@ -132,7 +135,7 @@ export function GameBoard({
         <MoveNavigation
           flip={flip}
           step={({ key }) => {
-            const place = placeAfterStep(key, picture);
+            const place = placeAfterStep(key, picture, asked);
             return {
               disabled: !place,
               go: () => {

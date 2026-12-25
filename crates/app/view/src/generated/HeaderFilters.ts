@@ -10,6 +10,14 @@ export type HeaderFilters = {
  */
 players: Array<string>, 
 /**
+ * The whole name of the player with White.
+ */
+white_player: string | null, 
+/**
+ * The whole name of the player with Black.
+ */
+black_player: string | null, 
+/**
  * The whole event name chosen in the list of tournaments.
  */
 tournament: string | null, 

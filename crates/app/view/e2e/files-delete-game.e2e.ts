@@ -16,8 +16,9 @@ import { chooseBoardTool, play, waitForSession } from "./board";
 import { shareApp, visitPage, withDesktopApp } from "./desktop-session";
 import { pick } from "./file-picker";
 import { documentTab } from "./library";
+import { nativeClick } from "./native-pointer";
 import { removeFolder } from "./remove-folder";
-import { tile } from "./tiles";
+import { boardAction, tile } from "./tiles";
 
 const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
@@ -39,7 +40,10 @@ const remove = (session: WebdriverIO.Browser, number: number) =>
     .$(`main:not([hidden]) table button[aria-label="Delete game ${number}"]`)
     .click();
 const restore = async (session: WebdriverIO.Browser, number: number) => {
-  await history(session).$(`aria/State ${number}`).click();
+  const state = history(session).$(`aria/State ${number}`);
+  // After a restore the page reads the file again, and until then the button takes no click.
+  await expect(state).toBeEnabled();
+  await state.click();
   await dialog(session).$("button=Restore").click();
 };
 const confirm = (session: WebdriverIO.Browser) =>
@@ -191,7 +195,7 @@ describe("deleting one PGN game on PGN files", function () {
         await remove(session, 2);
         await expectRefusal(
           session,
-          `Could not delete game 2. The current bytes could not be kept in ${historyPath}. The history folder is read-only. Allow writing to this folder and try again.`,
+          `Could not delete game 2. The current state of the file could not be kept in ${historyPath}. The history folder is read-only. Allow writing to this folder and try again.`,
         );
         expect(bytes()).toBe(original);
         await checkRows(session, ["Ada", "Bea", "Cy"]);
@@ -229,7 +233,7 @@ describe("deleting one PGN game on PGN files", function () {
           await session.$("nav").$("aria/Files").click();
           await expect(
             session.$(
-              `section[aria-label="Collection"] button[title="${path}"]`,
+              `section[aria-label="Files and folders"] button[title="${path}"]`,
             ),
           ).toBeDisplayed();
           await showFile(session, path);
@@ -278,11 +282,13 @@ describe("deleting one PGN game on PGN files", function () {
     const appended = `${bea}\n[White "Bea"]\n[Black "Bo"]\n\n1. d4 d5 *\n`;
     await openClub(pair, async (session) => {
       const openGame = (number: number) =>
-        session
-          .$(
-            `main:not([hidden]) table button[aria-label="Open game ${number}"]`,
-          )
-          .click();
+        nativeClick(
+          session,
+          session.$(
+            `main:not([hidden]) table button[aria-label="Preview game ${number}"]`,
+          ),
+          "double",
+        );
       const tabs = () => session.$$('header [role="tab"][data-board-tab]');
       const notation = () => tile("Notation", session).$$("ol button");
       const expectCurrentMove = (move: string) =>
@@ -318,7 +324,7 @@ describe("deleting one PGN game on PGN files", function () {
         "rnbqkbnr/ppp1pppp/8/3p4/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2",
       );
       await session.$("main:not([hidden])").$("button=Cancel").click();
-      await tile("Notation", session).$("aria/Save as new game").click();
+      await chooseBoardTool("Game", "Save as new game", session);
       await session.$("dialog:modal form").$("aria/Save").click();
       await expect(
         session.$('header [aria-selected="true"] span:empty'),
@@ -360,7 +366,7 @@ describe("deleting one PGN game on PGN files", function () {
       async (app) => {
         await app.$("nav").$("aria/Files").click();
         await pick("File", path, app);
-        await app.$("aria/Open game 2").click();
+        await nativeClick(app, app.$("aria/Preview game 2"), "double");
         await tile("Notation", app).$("ol").$("button=d4").click();
         await play(app, "d7", "d5", "d5");
         await showFile(app, path);
@@ -379,7 +385,7 @@ describe("deleting one PGN game on PGN files", function () {
       await expect(tile("Notation", app).$("ol [aria-current]")).toHaveText(
         "d5",
       );
-      await tile("Notation", app).$("aria/Save").click();
+      await boardAction("Save", app).click();
       await expect(
         app.$('header [aria-selected="true"] span:empty'),
       ).not.toExist();

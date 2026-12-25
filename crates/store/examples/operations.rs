@@ -2,6 +2,7 @@
 //!
 //! `operations generate FOLDER GAMES` writes the PGN files, the same bytes on every run.
 //! `operations prepare FOLDER` imports the large one as `collection.zobrist`.
+//! `operations database FILE GAMES` writes such games into a new database without a PGN file.
 //! `operations list` prints the names of the operations.
 //! `operations run NAME FOLDER` carries out one of them. It prints a digest of the answers and
 //! the bytes that it read and wrote, which Linux counts. Operations that write change FOLDER.
@@ -19,14 +20,14 @@ use shakmaty::{Chess, Color, KnownOutcome, Outcome, Position, uci::UciMove};
 use zobrist_core::game::{Game, GameBuilder, Tag};
 use zobrist_core::pgn;
 use zobrist_store::{
-    Database, GameColumn, GameKey, GameQuery, NameColumn, NameKind, NameQuery, PgnBatch,
-    append_database_game, import_pgn,
+    Database, DatabaseWriter, GameColumn, GameKey, GameQuery, NameColumn, NameKind, NameQuery,
+    PgnBatch, append_database_game, import_pgn,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Operation = fn(&Path, &mut DefaultHasher) -> Result<()>;
 
-const OPERATIONS: [(&str, Operation); 12] = [
+const OPERATIONS: [(&str, Operation); 13] = [
     ("open a database", open),
     ("open games", open_games),
     ("search positions", search_positions),
@@ -45,24 +46,33 @@ const OPERATIONS: [(&str, Operation); 12] = [
         };
         list(folder, answers, &query)
     }),
+    ("sort by White, a late page", |folder, answers| {
+        let query = GameQuery {
+            sort: GameColumn::White,
+            ..GameQuery::default()
+        };
+        let list = collection(folder)?.query(&query, NonZeroUsize::new(1000))?;
+        add(answers, &list);
+        Ok(())
+    }),
     ("filter by player", |folder, answers| {
         let query = GameQuery {
-            player: Some("korvi".into()),
+            players: vec!["korvi".into()],
             ..GameQuery::default()
         };
         list(folder, answers, &query)
     }),
     ("filter by event", |folder, answers| {
         let query = GameQuery {
-            event: Some("open 77".into()),
+            events: vec!["open 77".into()],
             ..GameQuery::default()
         };
         list(folder, answers, &query)
     }),
     ("filter by year and result", |folder, answers| {
         let query = GameQuery {
-            year: Some("2014".into()),
-            result: Some("1/2-1/2".into()),
+            years: Some(2014..=2014),
+            results: vec!["1/2-1/2".into()],
             ..GameQuery::default()
         };
         list(folder, answers, &query)
@@ -339,6 +349,13 @@ fn main() -> Result<()> {
             let folder = Path::new(folder);
             import(folder, "collection.pgn", "collection.zobrist", &mut answers)?;
         }
+        ["database", file, games] => {
+            let mut database = DatabaseWriter::create(Path::new(file))?;
+            for number in 0..games.parse()? {
+                database.push(&game(number)?)?;
+            }
+            database.finish()?;
+        }
         ["list"] => {
             for (name, _) in OPERATIONS {
                 writeln!(io::stdout(), "{name}")?;
@@ -361,7 +378,7 @@ fn main() -> Result<()> {
                 written_after - written
             )?;
         }
-        _ => return Err("Use generate, prepare, list or run".into()),
+        _ => return Err("Use generate, prepare, database, list or run".into()),
     }
     Ok(())
 }

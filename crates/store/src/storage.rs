@@ -98,8 +98,8 @@ pub(super) struct Place {
 }
 
 impl Place {
-    /// Reads the header of a collection.
-    pub(super) fn newest(source: &Source) -> Result<Self, OpenError> {
+    /// Reads the header of a collection with this format version.
+    pub(super) fn newest(source: &Source, version: u32) -> Result<Self, OpenError> {
         let mut magic = [0; MAGIC.len()];
         match source.read(&mut magic, 0) {
             Ok(()) if &magic == MAGIC => {}
@@ -109,10 +109,10 @@ impl Place {
             }
             Err(error) => return Err(OpenError::Read(error)),
         }
-        let mut version = [0; 4];
-        source.read(&mut version, MAGIC.len() as u64)?;
-        let found = u32::from_le_bytes(version);
-        if found != VERSION {
+        let mut found = [0; 4];
+        source.read(&mut found, MAGIC.len() as u64)?;
+        let found = u32::from_le_bytes(found);
+        if found != version {
             return Err(OpenError::Version {
                 found,
                 expected: VERSION,

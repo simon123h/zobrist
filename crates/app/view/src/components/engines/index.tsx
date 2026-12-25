@@ -2,14 +2,22 @@ import { Cpu } from "lucide-react";
 import type { Component } from "../../component";
 import { EngineAnalysis } from "./EngineAnalysis";
 import { EnginesPage, EngineTools } from "./EnginesPage";
+import { LiveAnalysis } from "./LiveAnalysis";
 
 export const engines = {
   name: "Engines",
   beside: {
     keepAlive: true,
     analysisTools: EngineTools,
-    view: ({ game }) => (
-      <EngineAnalysis game={game.id} origin={game.picture} draw={game.draw} />
+    liveAnalysis: LiveAnalysis,
+    view: ({ game, focused }) => (
+      <EngineAnalysis
+        game={game.id}
+        origin={game.picture}
+        draw={game.draw}
+        inCheck={game.picture.inCheck}
+        focused={focused}
+      />
     ),
     tile: {
       name: "Engine",

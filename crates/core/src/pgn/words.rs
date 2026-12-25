@@ -24,6 +24,9 @@ const DASHES: [&[u8]; 3] = [b"-", "–".as_bytes(), "—".as_bytes()];
 /// What to do with the next bytes of the text.
 pub(super) enum Step {
     Keep(usize),
+    /// Keeps the bytes, but pgn-reader skips them, or the text that starts with them, without
+    /// telling its caller.
+    KeepSkipped(usize),
     Replace(Replacement),
 }
 
@@ -102,7 +105,10 @@ impl Scanner {
                         at_line_start: true,
                     },
                 ),
-                b'%' if at_line_start => (1, Place::IgnoredLine { behind_tag }),
+                b'%' if at_line_start => {
+                    self.place = Place::IgnoredLine { behind_tag };
+                    return Step::KeepSkipped(1);
+                }
                 b'[' => (1, Place::TagName),
                 _ if !behind_tag && text.starts_with(&MARKED_TAG_LINE.as_bytes()[..3]) => {
                     (3, self.place)
@@ -115,7 +121,10 @@ impl Scanner {
                     .position(|byte| matches!(byte, b'"' | b'\n' | b']'));
                 let next = match end.map(|index| text[index]) {
                     Some(b'"') => Place::TagValue,
-                    Some(_) => Place::BehindTag,
+                    Some(_) => {
+                        self.place = Place::BehindTag;
+                        return Step::KeepSkipped(through(end));
+                    }
                     None => Place::TagName,
                 };
                 (through(end), next)
@@ -181,16 +190,19 @@ impl Scanner {
             }
             b';' => {
                 self.place = Place::LineComment;
-                1
+                return Step::KeepSkipped(1);
             }
             b'$' => {
                 self.place = Place::RestOfWord;
+                if !starts_with_symbol_number(&text[1..]) {
+                    return Step::KeepSkipped(1);
+                }
                 1
             }
             b'\n' => match text[1..] {
                 [b'%', ..] => {
                     self.place = Place::LineComment;
-                    2
+                    return Step::KeepSkipped(2);
                 }
                 [b'[' | b'\n', ..] | [b'\r', b'\n', ..] => {
                     self.place = BEFORE_GAME;
@@ -214,7 +226,7 @@ impl Scanner {
         let whole = end.map_or(text.len(), |index| index + 1);
         if whole > MAX_WORD_LENGTH {
             self.place = Place::RestOfWord;
-            return Step::Keep(whole);
+            return Step::KeepSkipped(whole);
         }
         let mut length = result_start(&text[..whole]).unwrap_or(whole);
         let is_glued = length < whole;
@@ -226,7 +238,12 @@ impl Scanner {
         let word = &text[..length];
         let san = read_san(word);
         if !looks_like_a_move(word) && san != Some(UNREAD_MOVE) {
-            return Step::Keep(length);
+            // `e.p.` behind a capture says nothing that the move does not say.
+            return if san.is_some() || matches!(word, b"e" | b"p" | b"ep") {
+                Step::Keep(length)
+            } else {
+                Step::KeepSkipped(length)
+            };
         }
         let (mut by, unread_word) = match san {
             Some(san) if san != UNREAD_MOVE => {
@@ -285,6 +302,14 @@ fn ends_word(byte: u8) -> bool {
             | b'.'
             | b'*'
     )
+}
+
+/// Whether the word behind a `$` is the number of an annotation symbol.
+fn starts_with_symbol_number(text: &[u8]) -> bool {
+    let end = text.iter().position(|byte| ends_word(*byte));
+    let word = &text[..end.unwrap_or(text.len())];
+    word.iter().all(u8::is_ascii_digit)
+        && std::str::from_utf8(word).is_ok_and(|number| number.parse::<u8>().is_ok())
 }
 
 fn dash_length(text: &[u8]) -> usize {

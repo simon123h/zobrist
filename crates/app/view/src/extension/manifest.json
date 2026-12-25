@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Analyze on Zobrist",
+  "description": "Opens a finished game from Lichess or Chess.com on the analysis board of Zobrist.",
+  "permissions": ["activeTab"],
+  "icons": { "32": "icon-32.png", "128": "icon-128.png" },
+  "action": {
+    "default_title": "Analyze on Zobrist",
+    "default_popup": "extension.html",
+    "default_icon": { "32": "icon-32.png" }
+  },
+  "browser_specific_settings": {
+    "gecko": { "id": "analyze@zobrist.app", "strict_min_version": "140.0" }
+  }
+}

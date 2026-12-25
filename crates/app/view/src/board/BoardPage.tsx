@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import {
   type ReactNode,
+  use,
   useCallback,
   useLayoutEffect,
   useMemo,
@@ -14,26 +15,41 @@ import {
 } from "react";
 import {
   type AnalysisControl,
+  Answered,
   type App,
   type Component,
   type DatabaseControls,
   isSaveKey,
   PublishAnalysis,
+  ShowOnBoard,
 } from "../component";
 import { IconButton } from "../controls/IconButton";
 import type { MenuEntries } from "../controls/Menu";
 import type { EditableTag } from "../generated/EditableTag";
+import type { GradedMove } from "../generated/GradedMove";
+import type { LineStep } from "../generated/LineStep";
 import type { MoveSquares } from "../generated/MoveSquares";
 import { Board } from "./Board";
 import { BoardMenus, useBoardMenus } from "./BoardMenus";
 import styles from "./BoardPage.module.css";
-import { BoardAppearanceDialog } from "./BoardSettings";
+import {
+  BoardAppearanceDialog,
+  useHighlightedRepertoire,
+  useRatedMoves,
+} from "./BoardSettings";
+import {
+  EnginePlayBar,
+  engineToMove,
+  letEngineMove,
+  PlayEngineDialog,
+} from "./EnginePlay";
 import { takesKeys, useLeaveField } from "./fields";
 import { GameBoard } from "./GameBoard";
 import { GameDataForm } from "./GameDataForm";
+import { GuessMoves } from "./GuessMoves";
 import { MiniSelection } from "./MiniSelection";
 import { placeToAskFor } from "./moveNavigation";
-import { NotationTools } from "./NotationTools";
+import { PastedGames } from "./PastedGames";
 import { GameNavigation } from "./PlayerBoard";
 import { PositionPanel } from "./PositionPanel";
 import { editSetup, type SetupEdit } from "./positionSetup";
@@ -49,6 +65,7 @@ import {
   save,
   setTag,
   type Tab,
+  tellSaved,
   toolForKey,
 } from "./tabs";
 
@@ -101,12 +118,14 @@ export type TileContents = Readonly<
  * the board page gives a tile its content.
  */
 export type Tiles = {
-  comparing: boolean;
   restore: (() => void) | undefined;
   databases: DatabaseControls;
+  /** Shows the tile that analyses the game, unless the page has no room for it. */
+  showEvaluation: (() => void) | undefined;
   analysis: {
-    targets: { tile: object; reveal: () => void; close: () => void }[];
-    add: ((manual: boolean) => void) | undefined;
+    targets: { tile: object; reveal: () => void }[];
+    close: (tiles: readonly object[]) => void;
+    add: (() => object | undefined) | undefined;
   };
   /** The entries of View that switch a tile on or add one. */
   view: MenuEntries;
@@ -137,15 +156,27 @@ export function BoardPage({
   focused: boolean;
 }) {
   const { change, now, app } = boards;
+  const answered = use(Answered);
   const { panel, picture } = tab;
+  const guessing = panel?.type === "guess" ? panel.training : undefined;
   const { game, onMove, onShapes } = useMemo(() => {
     const game = gameOf({ game: tab.game, picture }, change);
     return {
       game,
-      onMove: (move: Move) => game.edit({ type: "PlayMove", ...move }),
+      onMove: async (move: Move) => {
+        const played = await game.edit({ type: "PlayMove", ...move });
+        const moved = now(game.id);
+        if (played && moved && engineToMove({ ...moved, picture: played }))
+          void letEngineMove(game.id, played.revision, { change, now });
+      },
       onShapes: (shapes: Shapes) => game.edit({ type: "SetShapes", ...shapes }),
     };
-  }, [tab.game, picture, change]);
+  }, [tab.game, picture, change, now]);
+  const waits = engineToMove(tab);
+  const playable = useMemo(
+    () => (waits ? { ...picture, legalMoves: [] } : picture),
+    [waits, picture],
+  );
   const focus = () => {
     if (boards.selected() !== tab.game)
       change({ type: "showTab", game: tab.game });
@@ -210,27 +241,21 @@ export function BoardPage({
     picked = false,
   ) => {
     if (await save(tab.game, tool, destination, now, change, fields)) {
-      if (tool === "ConfirmDatabase" && destination) {
-        app.tell("databaseWritten", { path: destination });
+      const saved = now(tab.game)?.picture;
+      if (saved) tellSaved(app, saved, picked ? destination : undefined);
+      if (tool === "ConfirmSave" || tool === "ConfirmDatabase")
         boards.afterSave?.();
-        return;
-      }
-      const path = now(tab.game)?.picture.file?.path;
-      if (path !== undefined)
-        app.tell("gamesWritten", {
-          path,
-          ...(picked && destination && { picked: destination }),
-        });
-      if (tool === "ConfirmSave") boards.afterSave?.();
     }
   };
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [playEngineOpen, setPlayEngineOpen] = useState(false);
   const tools = useBoardMenus(
     tab,
     change,
     (tool) => game.edit({ type: tool }),
     saveGame,
     () => setAppearanceOpen(true),
+    () => setPlayEngineOpen(true),
     tiles,
   );
   const [controls, setControls] = useState(new Map<object, AnalysisControl>());
@@ -245,25 +270,39 @@ export function BoardPage({
     },
     [],
   );
+  const [preview, setPreview] = useState<LineStep>();
   const databases = faces.find(({ beside }) => beside.databaseTools)?.beside;
   const DatabaseTools = databases?.databaseTools;
   const RepertoireHints = databases?.repertoireHints;
   const [repertoireMoves, setRepertoireMoves] = useState<MoveSquares[]>([]);
+  const highlighted = useHighlightedRepertoire();
+  // In a game against the engine the ratings would tell the best moves, and the repertoire shows
+  // only when the player asks for it there.
+  const playing = tab.opponent && tab.opponent.state.type !== "over";
+  const showsRepertoire = tab.repertoireHints ?? (highlighted && !playing);
+  const ratedMoves = useRatedMoves();
+  const live = ratedMoves !== "none" && !panel && !playing;
+  const LiveAnalysis = faces.find(({ beside }) => beside.liveAnalysis)?.beside
+    .liveAnalysis;
+  const [gradedMoves, setGradedMoves] = useState<GradedMove[]>([]);
+  const [liveProblem, setLiveProblem] = useState<string>();
+  // The engine works only where the pointer comes to the board, not at each step through a game.
+  const shownPosition = `${tab.game}:${picture.revision}`;
+  const [reached, setReached] = useState("");
+  const marks = useMemo(
+    () =>
+      live || (showsRepertoire && !panel)
+        ? {
+            repertoire: showsRepertoire ? repertoireMoves : [],
+            graded: live ? gradedMoves : [],
+            rateRepertoire: ratedMoves === "all",
+          }
+        : undefined,
+    [live, showsRepertoire, panel, repertoireMoves, gradedMoves, ratedMoves],
+  );
   const engine = faces.find(({ beside }) => beside.analysisTools);
   const AnalysisTools = engine?.beside.analysisTools;
-  const { targets, add } = tiles.analysis;
-  const current = targets.find(({ tile }) => controls.get(tile)?.current);
-  const idle = targets.find(({ tile }) => !controls.get(tile)?.running);
-  const toggle =
-    current?.close ??
-    (idle
-      ? () => {
-          const start = controls.get(idle.tile)?.start;
-          if (!start) return idle.close();
-          idle.reveal();
-          start();
-        }
-      : add && (() => add(false)));
+  const { targets, add, close } = tiles.analysis;
   const onEditSetup = (edit: SetupEdit) =>
     editSetup(tab.game, edit, now, change);
   const setGameData = (gameData: Tab["gameData"]) =>
@@ -286,6 +325,11 @@ export function BoardPage({
       {browseError || tab.openingProblem}
     </p>
   );
+  const liveMessage = liveProblem && (
+    <p className={openingProblem} role="alert">
+      Live analysis: {liveProblem}
+    </p>
+  );
   const squares = (
     <Board
       key={panel?.type === "setup" ? "setup" : "game"}
@@ -302,13 +346,16 @@ export function BoardPage({
             }
           : undefined
       }
-      picture={picture}
+      picture={playable}
+      preview={panel ? undefined : preview}
       bottomSide={tab.bottomSide}
+      offersMenu
       onFlip={tools.turn.run}
       onAppearance={() => setAppearanceOpen(true)}
       onMove={onMove}
       onShapes={onShapes}
-      repertoire={tab.repertoireHints && !panel ? repertoireMoves : undefined}
+      marks={marks}
+      onReach={() => setReached(shownPosition)}
     />
   );
   // Setup and paste temporarily cover the tiles. Keep running tasks mounted underneath.
@@ -335,12 +382,6 @@ export function BoardPage({
       {
         content: (beside.keepAlive || panel === undefined) && (
           <>
-            {name === "Notation" && (
-              <NotationTools
-                groups={tools.notation}
-                compact={tiles.comparing}
-              />
-            )}
             <beside.view
               newGameActions={
                 name === "Notation" &&
@@ -433,7 +474,7 @@ export function BoardPage({
   return (
     <PublishAnalysis value={publish}>
       <main
-        className={panel ? area : tiled}
+        className={panel && !guessing ? area : tiled}
         data-game={tab.game}
         tabIndex={-1}
         aria-label={side && `${side[0]?.toUpperCase()}${side.slice(1)} pane`}
@@ -446,6 +487,7 @@ export function BoardPage({
         <BoardMenus
           menus={tools.menus}
           copied={tools.copied}
+          actions={tools.actions}
           navigation={
             panel === undefined && (
               <>
@@ -464,9 +506,13 @@ export function BoardPage({
             panel === undefined &&
             AnalysisTools && (
               <AnalysisTools
-                running={Boolean(current)}
-                toggle={toggle}
-                add={add && (() => add(true))}
+                targets={targets.map((target) => ({
+                  ...target,
+                  control: controls.get(target.tile),
+                }))}
+                add={add}
+                close={close}
+                showPage={() => change({ type: "showPage", page: "Engines" })}
               />
             )
           }
@@ -475,15 +521,21 @@ export function BoardPage({
             DatabaseTools && (
               <>
                 <DatabaseTools {...tiles.databases} />
-                <IconButton
-                  name="Repertoire hints"
-                  icon={BookOpen}
-                  pressed={!!tab.repertoireHints}
-                  onClick={() =>
-                    change({ type: "toggleRepertoireHints", game: tab.game })
-                  }
-                />
-                {tab.repertoireHints && RepertoireHints && (
+                {RepertoireHints && (
+                  <IconButton
+                    name="Repertoire moves"
+                    icon={BookOpen}
+                    pressed={showsRepertoire}
+                    onClick={() =>
+                      change({
+                        type: "setRepertoireHints",
+                        game: tab.game,
+                        shown: !showsRepertoire,
+                      })
+                    }
+                  />
+                )}
+                {showsRepertoire && RepertoireHints && (
                   <RepertoireHints game={game} onMoves={setRepertoireMoves} />
                 )}
               </>
@@ -495,10 +547,57 @@ export function BoardPage({
             {copyMessage}
             {tab.gameData === "closed" && saveMessage}
             {openingMessage}
+            {liveMessage}
+            {tab.pasted && (
+              <PastedGames
+                tab={tab}
+                pasted={tab.pasted}
+                savesDatabases={answered("ImportPgnText")}
+                change={change}
+                app={app}
+              />
+            )}
+            {tab.opponent && (
+              <EnginePlayBar
+                tab={tab}
+                opponent={tab.opponent}
+                boards={boards}
+                analyse={tiles.showEvaluation}
+              />
+            )}
           </>
         )}
-        {tiles.layer(tileContents, panel !== undefined)}
-        {panel && (
+        {live && LiveAnalysis && (
+          <LiveAnalysis
+            game={game}
+            active={reached === shownPosition}
+            onMoves={setGradedMoves}
+            onProblem={setLiveProblem}
+          />
+        )}
+        <ShowOnBoard value={setPreview}>
+          {tiles.layer(tileContents, panel !== undefined)}
+        </ShowOnBoard>
+        {guessing && (
+          <GuessMoves
+            game={tab.game}
+            bottomSide={tab.bottomSide}
+            turnBoard={tools.turn.run}
+            training={guessing}
+            change={(training) =>
+              change({
+                type: "setPanel",
+                game: tab.game,
+                panel: { type: "guess", training },
+              })
+            }
+            close={(place) => {
+              if (place) game.edit({ type: "GoTo", place });
+              change({ type: "setPanel", game: tab.game, panel: undefined });
+            }}
+          />
+        )}
+        {panel && !guessing && (
           <>
             <div className={boardPart}>
               <div className={boardColumn}>
@@ -529,6 +628,13 @@ export function BoardPage({
         )}
         {appearanceOpen && (
           <BoardAppearanceDialog onClose={() => setAppearanceOpen(false)} />
+        )}
+        {playEngineOpen && (
+          <PlayEngineDialog
+            tab={tab}
+            boards={boards}
+            onClose={() => setPlayEngineOpen(false)}
+          />
         )}
         {tab.gameData !== "closed" && (
           <GameDataForm

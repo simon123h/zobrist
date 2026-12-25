@@ -7,21 +7,19 @@ const { group } = styles;
 export function FileGroup({
   label,
   count,
-  searching,
   onExpand,
   tools,
   children,
 }: {
   label: string;
   count: number | null;
-  searching: boolean;
   onExpand?: () => void;
   tools?: ReactNode;
   children: ReactNode;
 }) {
   const [collapsed, setCollapsed] = useState(!!onExpand);
   if (count === 0 && !onExpand) return null;
-  const open = searching || !collapsed;
+  const open = !collapsed;
   const Icon = open ? ChevronDown : ChevronRight;
   return (
     <section className={group} aria-label={label}>
@@ -30,7 +28,6 @@ export function FileGroup({
           <button
             type="button"
             aria-expanded={open}
-            disabled={searching}
             onClick={() => {
               if (!open) onExpand?.();
               setCollapsed(!collapsed);

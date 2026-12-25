@@ -4,4 +4,8 @@ export type AnalysisEnd = { "type": "Saved",
 /**
  * Why the engine did not reach the other games.
  */
+failure: string | null, } | { "type": "Unsaved", message: string, 
+/**
+ * Why the engine did not reach the other games.
+ */
 failure: string | null, } | { "type": "Stopped" } | { "type": "Failed", message: string, };

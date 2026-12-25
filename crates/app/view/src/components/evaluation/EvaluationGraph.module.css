@@ -1,0 +1,179 @@
+.panel {
+  /* The two sides look like their stones in every theme. */
+  --white-share: var(--player-stone-light);
+  --black-share: #4a555b;
+  --middle-line: #8c979d;
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--tile-scroll-end);
+  min-height: 0;
+  padding: var(--tile-content-margin);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel p {
+  margin: 0;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--analysis-heading-gap);
+  padding-right: calc(var(--tile-corner-room) - var(--tile-content-margin));
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  min-width: 0;
+  color: var(--file-line-color);
+}
+
+.controls[data-running] {
+  flex: 1 1 240px;
+}
+
+.controls progress {
+  flex: 1;
+  min-width: 40px;
+  accent-color: var(--analysis-accent);
+}
+
+.controls span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.controls button,
+.controls select {
+  flex: none;
+  height: var(--icon-button-height);
+  padding: 0 10px;
+  border: 1px solid var(--button-line-color);
+  border-radius: var(--button-corner-radius);
+  background: var(--button-background-color);
+  color: var(--button-color);
+  font: inherit;
+}
+
+.controls select {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 0 4px;
+}
+
+.controls button:disabled {
+  color: var(--dim-icon-button-color);
+}
+
+.reading,
+.summary {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Goes under the controls when the tile is too narrow for both. */
+.header .reading {
+  flex: 1 1 110px;
+  min-width: 0;
+}
+
+.summary,
+.empty {
+  color: var(--file-line-color);
+}
+
+.refusal {
+  color: var(--refusal-color);
+}
+
+.plot {
+  position: relative;
+  flex: 1;
+  min-height: 24px;
+  overflow: hidden;
+  border: 1px solid var(--analysis-line);
+  border-radius: var(--button-corner-radius);
+  background: var(--black-share);
+}
+
+.area {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.area path {
+  fill: var(--white-share);
+}
+
+.area line {
+  stroke: var(--middle-line);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+.columns {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.columns button {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  outline: none;
+  cursor: pointer;
+}
+
+.columns button:hover {
+  background: rgb(128 140 146 / 35%);
+}
+
+/* The line of the current move stays visible when a long game makes a column thinner than it. */
+.columns button[aria-current]::before {
+  position: absolute;
+  inset: 0 auto 0 calc(50% - 1px);
+  width: 2px;
+  background: #1f9d84;
+  content: "";
+}
+
+.mark {
+  position: absolute;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #1e2225;
+  translate: -50% 50%;
+}
+
+.mark[data-kind="dubious"] {
+  background: #fab219;
+}
+
+.mark[data-kind="mistake"] {
+  background: #ec835a;
+}
+
+.mark[data-kind="blunder"] {
+  background: #d03b3b;
+}

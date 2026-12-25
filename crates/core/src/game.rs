@@ -198,6 +198,63 @@ impl Game {
         &self.main_line
     }
 
+    /// Names the game in one line, like `Ada – Ben, Harbor Open 1990 (3), 1-0`, from what its tags
+    /// tell, with the web address of an online game at the end. A game without a round and an
+    /// address has its day instead, like `Ada – Ben, Harbor Open, 1990.05.01, 1-0`. The line is
+    /// empty for a game without such tags and can stand in a PGN comment.
+    #[must_use]
+    pub fn citation(&self) -> String {
+        let known = |name| {
+            // These characters would end the comment or start a command in it.
+            let value = self.tag(name)?.replace(['{', '}', '[', ']'], " ");
+            let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!matches!(value.as_str(), "" | "?" | "-")).then_some(value)
+        };
+        let players = match (known("White"), known("Black")) {
+            (None, None) => None,
+            (white, black) => {
+                let name = |player: Option<String>| player.unwrap_or_else(|| "?".to_owned());
+                Some(format!("{} – {}", name(white), name(black)))
+            }
+        };
+        let event = known("Event").or_else(|| known("Site").filter(|site| !site.contains("://")));
+        let round = known("Round");
+        let address = ["GameURL", "Link", "Site"]
+            .into_iter()
+            .filter_map(known)
+            .find(|address| address.starts_with("https://") && !address.contains(' '));
+        // Without a round and an address, only the day tells the games of a match apart.
+        let day = known("Date").filter(|date| {
+            let is_day = |(index, byte): (usize, u8)| match index {
+                4 | 7 => byte == b'.',
+                _ => byte.is_ascii_digit(),
+            };
+            round.is_none()
+                && address.is_none()
+                && date.len() == 10
+                && date.bytes().enumerate().all(is_day)
+        });
+        let year = known("Date")
+            .filter(|_| day.is_none())
+            .and_then(|date| date.split('.').next().map(str::to_owned))
+            .filter(|year| year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()));
+        let tournament = match (event, year) {
+            (Some(event), Some(year)) if !event.contains(&year) => Some(format!("{event} {year}")),
+            (event, year) => event.or(year),
+        };
+        // Two players can meet more than once in a match.
+        let tournament = match (tournament, round) {
+            (Some(tournament), Some(round)) => Some(format!("{tournament} ({round})")),
+            (tournament, _) => tournament,
+        };
+        let result = match self.result {
+            Outcome::Known(result) => Some(result.to_string()),
+            Outcome::Unknown => None,
+        };
+        let parts = [players, tournament, day, result, address];
+        parts.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
+
     /// The result from the marker that ends the move text, or from the `Result` tag of an
     /// imported game without a marker. Imported games keep the original tag until the editor
     /// sets the result.
@@ -387,6 +444,24 @@ impl<'game> Step<'game> {
     }
 }
 
+/// The number that notation writes before a move from this position, like `9.` or `9...`.
+///
+/// ```
+/// use shakmaty::{Chess, Position, san::San};
+/// use zobrist_core::game::move_number;
+///
+/// let start = Chess::default();
+/// assert_eq!(move_number(&start), "1.");
+/// let e4 = "e4".parse::<San>()?.to_move(&start)?;
+/// assert_eq!(move_number(&start.play(e4)?), "1...");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[must_use]
+pub fn move_number(position: &Chess) -> String {
+    let dots = position.turn().fold_wb(".", "...");
+    format!("{}{dots}", position.fullmoves())
+}
+
 impl GameBuilder {
     /// Starts a game with these tags from this position.
     #[must_use]
@@ -541,7 +616,7 @@ impl GameBuilder {
         self.variations.last_mut().unwrap_or(&mut self.main)
     }
 
-    fn append_move(&mut self, chess_move: Move) -> Result<(), MoveError> {
+    pub(super) fn append_move(&mut self, chess_move: Move) -> Result<(), MoveError> {
         let line = self.innermost();
         let played = match chess_move {
             Move::Legal(legal) => Played::Legal(legal),
@@ -597,7 +672,7 @@ impl OpenLine {
 
 /// `Position::swap_turn` leaves the move counters unchanged, so a report after a null move
 /// would name the wrong move number. This advances them like any other move.
-fn play_null(position: &Chess) -> Option<Chess> {
+pub(super) fn play_null(position: &Chess) -> Option<Chess> {
     let mut setup = position.to_setup(EnPassantMode::Legal);
     setup.swap_turn();
     setup.halfmoves = setup.halfmoves.saturating_add(1);

@@ -8,95 +8,14 @@ use std::{
     process::ExitCode,
 };
 
-use tauri::{
-    DragDropEvent, Manager as _, RunEvent, State, Window, WindowEvent,
-    async_runtime::spawn_blocking,
-};
+use tauri::{AppHandle, DragDropEvent, Manager as _, RunEvent, WindowEvent};
+use tauri_plugin_deep_link::DeepLinkExt as _;
 use tauri_plugin_dialog::DialogExt as _;
+use zobrist_app::answer_requests;
 use zobrist_app::ipc::{
-    AccountConnection, CloudAccess, CloudState, DesktopRequest, Response, SessionRequest,
-    SharedGames, ZobristAccount, lock_profile, prepare_demo,
+    AccountConnection, AssistantState, CloudAccess, CloudState, SharedGames, ZobristAccount,
+    lock_profile, prepare_demo,
 };
-
-#[tauri::command]
-async fn answer(
-    request: DesktopRequest,
-    games: State<'_, SharedGames>,
-    window: Window,
-) -> Result<Response, String> {
-    let data_directory = |window: &Window| {
-        window
-            .path()
-            .app_local_data_dir()
-            .map_err(std::io::Error::other)
-    };
-    let write = games
-        .start_write(&request)
-        .map_err(|error| error.to_string())?;
-    let task = match request {
-        DesktopRequest::Editor(request) => {
-            return games
-                .answer(request)
-                .await
-                .map_err(|error| error.to_string());
-        }
-        DesktopRequest::Session(request) => {
-            let quitting = matches!(request, SessionRequest::QuitWithBoards { .. });
-            let on_error = |error: io::Error| {
-                if quitting {
-                    games.resume_writes();
-                }
-                error.to_string()
-            };
-            let directory = data_directory(&window).map_err(on_error)?;
-            let response = games
-                .answer_session(request, directory)
-                .await
-                .map_err(on_error)?;
-            if quitting {
-                window
-                    .destroy()
-                    .map_err(io::Error::other)
-                    .map_err(on_error)?;
-            }
-            return Ok(response);
-        }
-        DesktopRequest::Analysis(request) => {
-            let directory = data_directory(&window).map_err(|error| error.to_string())?;
-            return request
-                .answer(&games, directory)
-                .await
-                .map_err(|error| error.to_string());
-        }
-        DesktopRequest::Collection(request) => {
-            spawn_blocking(move || request.answer(&window, write.as_ref()))
-        }
-        DesktopRequest::Broadcast(request) => spawn_blocking(move || {
-            Ok(request.answer(
-                &window.state::<SharedGames>(),
-                &data_directory(&window)?,
-                write.as_ref(),
-            ))
-        }),
-        DesktopRequest::Databases(request) => {
-            spawn_blocking(move || request.answer(&window, write.as_ref()))
-        }
-        DesktopRequest::Account(request) => {
-            spawn_blocking(move || request.answer(&window, write.as_ref()))
-        }
-        DesktopRequest::Appearance(request) => {
-            spawn_blocking(move || request.answer(&data_directory(&window)?))
-        }
-        DesktopRequest::Cloud(request) => spawn_blocking(move || {
-            Ok(window
-                .state::<CloudState>()
-                .answer(request, &window.state::<SharedGames>()))
-        }),
-    };
-    task.await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
-}
 
 /// Reads Zobrist Cloud preview access. Standard input is touched only when the origin variable
 /// is set and the input is not a terminal. The code is never taken from the environment, which
@@ -130,6 +49,65 @@ fn isolated_driver(
             && data.is_some_and(|path| std::path::Path::new(path).is_absolute()))
 }
 
+/// macOS brings a link to the running app by itself.
+#[cfg(target_os = "macos")]
+fn one_app(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+}
+
+/// Lets a second start hand its link to the running app and end. Window tests run many apps with
+/// one identifier side by side, so a driver build leaves this out.
+#[cfg(not(target_os = "macos"))]
+fn one_app(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    if cfg!(feature = "webdriver") {
+        return builder;
+    }
+    builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _shown = window.unminimize().and_then(|()| window.set_focus());
+        }
+    }))
+}
+
+/// Ends a second start, which leaves the profile to the running app.
+fn give_way(context: tauri::Context) -> tauri::Result<ExitCode> {
+    if cfg!(not(any(feature = "webdriver", target_os = "macos"))) {
+        // This ends the process once the running app has answered.
+        drop(one_app(tauri::Builder::default()).build(context)?);
+    }
+    writeln!(io::stderr().lock(), "zobrist is already running.")?;
+    Ok(ExitCode::FAILURE)
+}
+
+/// Opens games from the `zobrist:` links that started this app or reach it later.
+fn follow_links(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let links = app.deep_link();
+    // The installers for Windows and macOS register the links. An AppImage has no installer.
+    #[cfg(target_os = "linux")]
+    if app.env().appimage.is_some()
+        && let Err(error) = links.register_all()
+    {
+        writeln!(
+            io::stderr().lock(),
+            "Could not register zobrist: links. {error}"
+        )?;
+    }
+    for link in links.get_current()?.unwrap_or_default() {
+        app.state::<SharedGames>().receive_link(link.as_str());
+    }
+    let running = app.clone();
+    links.on_open_url(move |event| {
+        for link in event.urls() {
+            running.state::<SharedGames>().receive_link(link.as_str());
+        }
+        if let Some(view) = running.get_webview_window("main") {
+            // A view that is still loading asks for the links itself.
+            drop(view.eval("window.dispatchEvent(new Event('zobrist-game-link'))"));
+        }
+    });
+    Ok(())
+}
+
 fn main() -> tauri::Result<ExitCode> {
     let context = tauri::generate_context!();
     let identifier = &context.config().identifier;
@@ -147,17 +125,20 @@ fn main() -> tauri::Result<ExitCode> {
     }
     let directory = local_data_directory(context.config())?;
     let Some(_lock) = lock_profile(&directory)? else {
-        writeln!(io::stderr().lock(), "zobrist is already running.")?;
-        return Ok(ExitCode::FAILURE);
+        return give_way(context);
     };
     prepare_demo(&directory, std::path::Path::new("demo"))?;
 
-    let builder = tauri::Builder::default()
+    let account = ZobristAccount::open(directory.clone());
+    let builder = one_app(tauri::Builder::default())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| follow_links(app.handle()))
         .manage(AccountConnection::default())
-        .manage(ZobristAccount::from_environment())
+        .manage(account.clone())
+        .manage(AssistantState::default())
         // Read here, before the WebView or an engine exists, so no child process can take it.
-        .manage(CloudState::new(cloud_access()))
+        .manage(CloudState::new(cloud_access(), account))
         .manage(SharedGames::with_history(Ok(directory)))
         .on_window_event(|window, event| {
             // Closing before startup finishes must leave the previous boards on disk,
@@ -186,7 +167,7 @@ fn main() -> tauri::Result<ExitCode> {
                 )));
             }
         })
-        .invoke_handler(tauri::generate_handler![answer]);
+        .invoke_handler(answer_requests());
     // The macOS Quit item normally terminates the process without asking its window to close.
     #[cfg(target_os = "macos")]
     let builder = builder

@@ -1,0 +1,131 @@
+.page {
+  display: grid;
+  grid-template-columns: minmax(180px, 230px) minmax(0, 1fr);
+  min-height: calc(100% - var(--page-row-height));
+}
+.places {
+  position: sticky;
+  top: var(--page-row-height);
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: var(--icon-bar-gap);
+  margin: 0;
+  padding: var(--page-content-gap) var(--page-row-inset);
+  list-style: none;
+}
+.places button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--entry-corner-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: var(--top-bar-name-weight);
+  text-align: start;
+  cursor: pointer;
+}
+.places button:hover,
+.places button[aria-current="true"] {
+  background: var(--analysis-tint);
+}
+.places button:focus-visible {
+  outline: 2px solid var(--analysis-accent);
+  outline-offset: 2px;
+}
+.places svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--analysis-accent);
+  stroke-width: var(--icon-button-icon-stroke);
+}
+.places small {
+  display: block;
+  color: var(--file-line-color);
+  font-size: var(--analysis-subtitle-size);
+  font-weight: var(--list-head-weight);
+}
+.content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 var(--page-content-inset);
+  border-left: 1px solid var(--list-line-color);
+}
+.switcher {
+  display: flex;
+  align-self: start;
+  gap: 2px;
+  margin: var(--page-content-gap) 0 0;
+  padding: 2px;
+  border: 1px solid var(--list-line-color);
+  border-radius: var(--entry-corner-radius);
+}
+.switcher button {
+  padding: 5px 10px;
+  border: none;
+  border-radius: var(--button-corner-radius);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.switcher button:is(:hover, [aria-pressed="true"]) {
+  background: var(--analysis-tint);
+}
+.switcher button[aria-pressed="true"] {
+  color: var(--analysis-accent);
+  font-weight: var(--top-bar-name-weight);
+}
+.switcher button:focus-visible {
+  outline: 2px solid var(--analysis-accent);
+}
+.folder {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  margin-top: auto;
+  padding: 10px 0;
+  border-top: 1px solid var(--list-line-color);
+  background: var(--background-color);
+  font-size: var(--refused-save-size);
+}
+.folder p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.folder p:first-child {
+  flex: 1 1 260px;
+  color: var(--file-line-color);
+}
+.folder bdi {
+  color: var(--text-color);
+}
+.refusal {
+  color: var(--refusal-color);
+}
+@container page (width < 576px) {
+  .page {
+    grid-template: auto 1fr / minmax(0, 1fr);
+  }
+  .places {
+    position: static;
+    flex-direction: row;
+    padding: var(--page-row-padding) var(--page-row-inset);
+    border-bottom: 1px solid var(--list-line-color);
+  }
+  .places small {
+    display: none;
+  }
+  .content {
+    border-left: 0;
+  }
+}

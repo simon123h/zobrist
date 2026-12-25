@@ -1,6 +1,5 @@
-import { ArrowLeft, ChevronRight, Link2, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, FolderOpen, Link2, X } from "lucide-react";
 import {
-  type ReactNode,
   Suspense,
   use,
   useActionState,
@@ -15,31 +14,42 @@ import { openSetup } from "../board/positionSetup";
 import {
   type Change,
   openTab,
+  pastedText,
   type Tab,
   type TabKey,
   tabName,
 } from "../board/tabs";
-import type { Component, FileKind, PageApp } from "../component";
+import {
+  Answered,
+  type Component,
+  type FileOptions,
+  type ImportChoice,
+  type PageApp,
+  Site,
+} from "../component";
 import type { PageName } from "../components/list";
 import formStyles from "../controls/CollectionPage.module.css";
+import { StartGame, Today } from "../controls/FilesStart";
 import { opensGameInBackground } from "../controls/GameRows";
 import { IconButton } from "../controls/IconButton";
-import { ask } from "../ipc";
-import { Assistant } from "./Assistant";
+import { ask, errorText } from "../ipc";
+import { Feedback } from "./Feedback";
 import { FilesToolbar, type Panel } from "./FilesToolbar";
+import { ImportPage } from "./ImportPage";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
 import { LibrarySettings } from "./LibrarySettings";
 import styles from "./PageArea.module.css";
+import { SettingsCategories } from "./SettingsCategories";
+import { SidebarSettings } from "./SidebarSettings";
+import { TablebaseSettings } from "./TablebaseSettings";
 import { ThemeSettings } from "./Theme";
 
-const { overview, groups, empty, panel, dismiss } = styles;
+const { overview, start, groups, empty, panel, dismiss } = styles;
 const {
   area,
   back,
   heading,
   versionLine,
-  settings,
-  categoryList,
   about,
   gameLink,
   pasteForm,
@@ -59,22 +69,28 @@ function VersionLine() {
   return <p className={versionLine}>zobrist {use(version).version}</p>;
 }
 
-const categories = [
-  "Board appearance",
-  "Theme",
-  "Keyboard shortcuts",
-  "Local library",
-  "About",
-] as const;
-type Category = (typeof categories)[number];
-
-function Settings({ onAccountChange }: { onAccountChange: () => void }) {
-  const [selected, select] = useState<Category>("Board appearance");
-  const controls: Record<Category, ReactNode> = {
+function Settings({
+  onAccountChange,
+  onTablebaseFilesChange,
+}: {
+  onAccountChange: () => void;
+  onTablebaseFilesChange: () => void;
+}) {
+  const answered = use(Answered);
+  const controls = {
     "Board appearance": <BoardSettingsForm />,
     Theme: <ThemeSettings />,
+    Sidebar: <SidebarSettings />,
     "Keyboard shortcuts": <KeyboardShortcuts />,
-    "Local library": <LibrarySettings onAccountChange={onAccountChange} />,
+    ...(answered("LocalLibrary") && {
+      "Local library": <LibrarySettings onAccountChange={onAccountChange} />,
+    }),
+    ...(answered("TablebaseFiles") && {
+      "Endgame tablebases": (
+        <TablebaseSettings onChange={onTablebaseFilesChange} />
+      ),
+    }),
+    ...use(Site)?.settings,
     About: (
       <section className={about} aria-label="About">
         <h2>About</h2>
@@ -85,29 +101,7 @@ function Settings({ onAccountChange }: { onAccountChange: () => void }) {
     ),
   };
 
-  return (
-    <div className={settings}>
-      <ul className={categoryList} aria-label="Categories">
-        {categories.map((category) => (
-          <li key={category}>
-            <button
-              type="button"
-              aria-current={category === selected ? "true" : undefined}
-              onClick={() => select(category)}
-            >
-              {category}
-            </button>
-          </li>
-        ))}
-      </ul>
-      {/* A hidden form stays mounted, so its draft and its running request outlast the visit. */}
-      {categories.map((category) => (
-        <div key={category} hidden={category !== selected}>
-          {controls[category]}
-        </div>
-      ))}
-    </div>
-  );
+  return <SettingsCategories controls={controls} />;
 }
 
 /** A component with a page, and the handle that the frame made for it. */
@@ -116,9 +110,13 @@ export type Listed = {
   app: PageApp;
 };
 
+/** The files themselves, or one part of the Import page. */
+export type FilesRequest = "Overview" | ImportChoice;
+
 type Props = {
   page: PageName;
   onAccountChange?: () => void;
+  onTablebaseFilesChange?: () => void;
   active?: boolean;
   column?: 1 | 3 | undefined;
   stacked?: boolean;
@@ -127,8 +125,13 @@ type Props = {
   onActivate?: (() => void) | undefined;
   documentPath?: string;
   tabs: readonly Tab[];
+  /** The board to continue on Files. */
+  lastBoard?: Tab | undefined;
   change: (change: Change) => void;
   pages: readonly Listed[];
+  /** What Files shows as soon as it is in view. */
+  filesRequest?: FilesRequest | undefined;
+  onFilesShown?: (() => void) | undefined;
 };
 
 type FormProps = Pick<Props, "change"> & {
@@ -198,23 +201,26 @@ function GameLinkForm({ change, close, visible }: FormProps) {
   );
 }
 
-function PasteForm({ change, close, visible }: FormProps) {
+export function PasteForm({ change, close, visible }: FormProps) {
   const [text, setText] = useState("");
   const foreground = useForeground(visible);
-  const [refused, submit, pending] = useActionState(async () => {
+  const [reason, submit, pending] = useActionState(async () => {
     foreground.current = true;
-    const { opened } = await ask({ type: "OpenPgnText", text });
-    if (opened === null) return true;
+    const answer = await ask({ type: "OpenPgnText", text }).catch(errorText);
+    if (typeof answer === "string") return answer;
+    const { opened, further } = answer;
+    if (opened === null) return "This text holds no game.";
     change({
       type: "openTab",
       game: opened.game,
       picture: opened.picture,
       openingProblem: opened.problem,
+      pasted: pastedText(text, further),
       background: !foreground.current,
     });
     if (foreground.current) close();
-    return false;
-  }, false);
+    return undefined;
+  }, undefined);
 
   return (
     <form action={submit} className={pasteForm}>
@@ -227,9 +233,9 @@ function PasteForm({ change, close, visible }: FormProps) {
         disabled={pending}
         onChange={(event) => setText(event.target.value)}
       />
-      {refused && (
+      {reason !== undefined && (
         <p className={`${line} ${refusal}`} role="alert">
-          This text holds no game.
+          {reason}
         </p>
       )}
       <div className={toolbar}>
@@ -253,31 +259,52 @@ function focusField(field: HTMLElement | null) {
   field?.focus();
 }
 
-const messages: Record<FileKind, string> = {
-  "All files": "Open a file to get started",
-  Favorites: "No favorites yet.",
-  Databases: "No databases open.",
-  "PGN files": "No PGN files open.",
-  Folders: "No folders open.",
-};
+/** Stands in for the databases of the web app, which has no page for them yet. */
+function NoDatabases({ renderFiles }: FileOptions) {
+  return renderFiles?.({
+    open: () => {},
+    create: () => {},
+    busy: false,
+    ready: true,
+    count: 0,
+    content: null,
+  });
+}
 
 function FilesOverview({
   change,
   tabs,
+  lastBoard,
   pages,
   active,
-}: Pick<Props, "change" | "tabs" | "pages"> & { active: boolean }) {
-  const [kind, filter] = useState<FileKind>("All files");
-  const [search, query] = useState("");
+  filesRequest,
+  onFilesShown,
+}: Pick<
+  Props,
+  "change" | "tabs" | "lastBoard" | "pages" | "filesRequest" | "onFilesShown"
+> & {
+  active: boolean;
+}) {
   const [current, show] = useState<Panel>();
+  const [importing, setImporting] = useState(false);
+  const [source, setSource] = useState<ImportChoice>({
+    place: "Lichess",
+    part: "Studies",
+  });
+  // The sidebar and other pages ask before Files is in view.
+  useLayoutEffect(() => {
+    if (!active || !filesRequest) return;
+    if (filesRequest !== "Overview") setSource(filesRequest);
+    setImporting(filesRequest !== "Overview");
+    onFilesShown?.();
+  }, [active, filesRequest, onFilesShown]);
   const databases = pages.find(
     ({ component }) => component.name === "Databases",
   );
   const files = pages.find(({ component }) => component.name === "Files");
-  if (!databases || !files) return null;
-  const Databases = databases.component.page.view;
+  if (!files) return null;
+  const Databases = databases?.component.page.view ?? NoDatabases;
   const Files = files.component.page.view;
-  const options = { active, fileKind: kind, fileFilter: search };
   const close = () => show(undefined);
   const setup = async () => {
     const { game, picture } = await openTab(change);
@@ -286,11 +313,11 @@ function FilesOverview({
 
   return (
     <Databases
-      {...options}
-      app={databases.app}
+      active={active}
+      app={databases?.app ?? files.app}
       renderFiles={(database) => (
         <Files
-          {...options}
+          active={active}
           app={files.app}
           renderFiles={(pgn) => (
             <>
@@ -298,15 +325,21 @@ function FilesOverview({
                 <FilesToolbar
                   databases={database}
                   pgn={pgn}
-                  kind={kind}
-                  filter={filter}
-                  search={search}
-                  query={query}
                   show={show}
                   setup={setup}
+                  importing={importing}
+                  setImporting={setImporting}
                 />
               )}
-              <div className={overview}>
+              {importing && !database.picker && (
+                <ImportPage
+                  pages={pages}
+                  active={active}
+                  chosen={source}
+                  choose={setSource}
+                />
+              )}
+              <div className={overview} hidden={importing && !database.picker}>
                 {database.picker}
                 <div hidden={!!database.picker}>
                   {current && (
@@ -345,33 +378,46 @@ function FilesOverview({
                     </div>
                   )}
                   {database.status}
-                  <div className={groups}>
-                    {database.content}
-                    {pgn.content}
-                    {database.online}
-                  </div>
+                  <Start
+                    change={change}
+                    board={lastBoard}
+                    pages={pages}
+                    active={active && !importing && !database.picker}
+                  />
+                  {database.content}
+                  <div className={groups}>{pgn.content}</div>
                   {!database.count &&
-                    (!database.online || search.trim()) &&
                     !pgn.count &&
-                    !database.busy &&
                     !pgn.busy &&
-                    (database.ready ||
-                      kind === "PGN files" ||
-                      kind === "Folders") &&
-                    (pgn.ready ||
-                      kind === "Databases" ||
-                      kind === "Favorites") &&
-                    (search.trim() || kind !== "All files" ? (
-                      <p className={empty}>
-                        {database.online
-                          ? "No matching local files."
-                          : search.trim()
-                            ? "No matching files."
-                            : messages[kind]}
-                      </p>
-                    ) : (
-                      <h2 className={empty}>{messages[kind]}</h2>
-                    ))}
+                    database.ready &&
+                    pgn.ready && (
+                      <div className="emptyState">
+                        <FolderOpen aria-hidden="true" />
+                        <h2>Open a file to get started</h2>
+                        <p>
+                          Open a PGN or a database, or drop a PGN anywhere in
+                          this window.
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            className="actionButton mainButton"
+                            disabled={database.busy}
+                            onClick={database.open}
+                          >
+                            Open a file…
+                          </button>
+                          <button
+                            type="button"
+                            className="actionButton"
+                            disabled={database.busy}
+                            onClick={database.create}
+                          >
+                            Create a database…
+                          </button>
+                        </div>
+                      </div>
+                    )}
                 </div>
               </div>
             </>
@@ -382,15 +428,86 @@ function FilesOverview({
   );
 }
 
+const emptyBoard = {
+  fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+  bottomSide: "white",
+  lastMove: null,
+} as const;
+
+function Start({
+  change,
+  board,
+  pages,
+  active,
+}: Pick<Props, "change" | "pages"> & {
+  board: Tab | undefined;
+  active: boolean;
+}) {
+  const other = pages.find(({ component }) => component.startGame);
+  const OtherGame = other?.component.startGame;
+  const empty = (
+    <StartGame
+      name="New game"
+      active={active}
+      position={emptyBoard}
+      title="Start a new game"
+      details={["No game is open."]}
+      action="Start"
+      run={() => void openTab(change)}
+    />
+  );
+  return (
+    <div className={start}>
+      {board ? (
+        <StartGame
+          name="Continue"
+          active={active}
+          position={{
+            fen: board.picture.fen,
+            bottomSide: board.bottomSide,
+            lastMove: board.picture.lastMove,
+          }}
+          title={tabName(board.picture)}
+          details={[
+            "Where you stopped",
+            [
+              board.picture.opening?.name,
+              `Move ${board.picture.fen.split(" ")[5]}`,
+            ]
+              .filter(Boolean)
+              .join(", "),
+            ...(board.picture.unsaved ? ["Not saved yet"] : []),
+          ]}
+          action="Continue"
+          run={() => change({ type: "showTab", game: board.game })}
+        />
+      ) : other && OtherGame ? (
+        <OtherGame app={other.app} active={active} otherwise={empty} />
+      ) : (
+        empty
+      )}
+      {pages.some(({ component }) => component.today) && (
+        <Today>
+          {pages.map(
+            ({ component: { name, today: Line }, app }) =>
+              Line && <Line key={name} app={app} active={active} />,
+          )}
+        </Today>
+      )}
+    </div>
+  );
+}
+
 function RecentBoards({
   change,
   tabs,
   pages,
 }: Pick<Props, "change" | "tabs" | "pages">) {
+  const onDisk = use(Answered)("PickPgnPath");
   return (
     <div className={home}>
-      <div>
-        {tabs.length > 0 && (
+      {tabs.length > 0 && (
+        <div>
           <section className={boards} aria-label="Open boards">
             <h2>Open boards</h2>
             <ol>
@@ -407,7 +524,7 @@ function RecentBoards({
                         <span className={unsaved}>Unsaved</span>
                       )}
                       <small>
-                        {picture.file
+                        {picture.file && onDisk
                           ? `${picture.file.path} · #${picture.file.number}`
                           : picture.turn === "white"
                             ? "White to move"
@@ -420,8 +537,8 @@ function RecentBoards({
               ))}
             </ol>
           </section>
-        )}
-      </div>
+        </div>
+      )}
       {pages.map(
         ({ component: { name, home: Home }, app }) =>
           Home && <Home key={name} app={app} />,
@@ -432,10 +549,14 @@ function RecentBoards({
 
 export function PageArea({
   page,
+  filesRequest,
+  onFilesShown,
   onAccountChange,
+  onTablebaseFilesChange,
   change: dispatch,
   pages: available,
   tabs,
+  lastBoard,
   active = true,
   column,
   stacked,
@@ -444,6 +565,7 @@ export function PageArea({
   onActivate,
   documentPath,
 }: Props) {
+  const site = use(Site);
   const side =
     column &&
     (stacked
@@ -511,7 +633,6 @@ export function PageArea({
     <main
       className={area}
       data-document={documentPath}
-      data-database={(documentPath && page === "Databases") || undefined}
       data-section={documentPath ? undefined : page}
       data-files={library || undefined}
       hidden={!active}
@@ -535,12 +656,18 @@ export function PageArea({
           change={change}
           pages={pages}
           tabs={tabs}
+          lastBoard={lastBoard}
           active={active}
+          filesRequest={filesRequest}
+          onFilesShown={onFilesShown}
         />
       ) : page === "Settings" ? (
-        <Settings onAccountChange={() => onAccountChange?.()} />
-      ) : page === "Assistant" ? (
-        <Assistant version={version} />
+        <Settings
+          onAccountChange={() => onAccountChange?.()}
+          onTablebaseFilesChange={() => onTablebaseFilesChange?.()}
+        />
+      ) : page === "Feedback" ? (
+        (site?.pages.Feedback ?? <Feedback version={version} />)
       ) : repertoire && shown ? (
         <shown.component.page.view
           app={{
@@ -552,42 +679,43 @@ export function PageArea({
                 background,
               }),
           }}
-          fileKind="Opening repertoire"
+          repertoire
           renderFiles={({ status, content, ready, busy, count }) => (
             <div className={overview}>
               {status}
               {ready && !busy && !count && (
                 <p className={empty}>
                   In Files, open the menu next to a database. Under Use as,
-                  choose White repertoire or Black repertoire.
+                  choose White repertoire, Black repertoire or Repertoire for
+                  both colours.
                 </p>
               )}
               <div className={groups}>{content}</div>
             </div>
           )}
         />
-      ) : shown ? (
-        <shown.component.page.view
-          app={
-            documentPath
-              ? {
-                  ...shown.app,
-                  openOnBoard: (opened) =>
-                    change({
-                      ...opened,
-                      type: "openTab",
-                      fromDocument: documentPath,
-                      background: opened.background || !active,
-                    }),
-                }
-              : shown.app
-          }
-          active={active && (!documentPath || !onActivate)}
-          selectBeforeOpen={!!tabKey}
-          {...(documentPath ? { documentPath } : {})}
-        />
       ) : (
-        <p className={versionLine}>Coming soon</p>
+        shown && (
+          <shown.component.page.view
+            app={
+              documentPath
+                ? {
+                    ...shown.app,
+                    openOnBoard: (opened) =>
+                      change({
+                        ...opened,
+                        type: "openTab",
+                        fromDocument: documentPath,
+                        background: opened.background || !active,
+                      }),
+                  }
+                : shown.app
+            }
+            active={active && (!documentPath || !onActivate)}
+            selectBeforeOpen={!!tabKey}
+            {...(documentPath ? { documentPath } : {})}
+          />
+        )
       )}
     </main>
   );

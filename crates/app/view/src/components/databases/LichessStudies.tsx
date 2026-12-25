@@ -1,30 +1,39 @@
-import { Download, RefreshCw } from "lucide-react";
+import { Check, Download, FolderInput, RefreshCw } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
-import { AccountRevision } from "../../component";
+import { AccountRevision, type PageApp } from "../../component";
 import styles from "../../controls/CollectionPage.module.css";
-import { FileGroup } from "../../controls/FileGroup";
 import { searchText } from "../../controls/searchText";
 import type { LichessStudy } from "../../generated/LichessStudy";
 import { ask, errorText } from "../../ipc";
-import page from "./Library.module.css";
+import { importGames, openCollection, useDatabases } from "./DatabasesPage";
+import page from "./Imports.module.css";
+import { LatestImport } from "./LatestImport";
 
 const { button, line, refusal } = styles;
-const { library, groups, open, studySearch, studyTools } = page;
-const shortList = 10;
+const {
+  head,
+  tools,
+  note,
+  studySearch,
+  studyList,
+  openStudy,
+  studyName,
+  studyId,
+  hint,
+  present,
+} = page;
 
-type Props = {
-  search: string;
-  busy: boolean;
-  onImport: (name: string, id: string) => void;
-};
+type Account = { name: string | null } | { error: string };
 
-export function useLichessStudies({
+/** The studies of the connected Lichess account, each one ready to import. */
+export function LichessStudies({
+  app,
   active,
-  ...props
-}: Props & { active: boolean }) {
-  const [account, setAccount] = useState<
-    { name: string } | { error: string }
-  >();
+}: {
+  app: PageApp;
+  active: boolean;
+}) {
+  const [account, setAccount] = useState<Account>();
   const [attempt, retry] = useState(0);
   const accounts = useContext(AccountRevision);
   useEffect(() => {
@@ -36,8 +45,9 @@ export function useLichessStudies({
       try {
         const { name, pending } = await ask({ type: "LichessStudyAccount" });
         if (!current) return;
+        // While the browser asks the player, the page still says what is missing.
+        setAccount({ name });
         if (pending) timer = setTimeout(read, 500);
-        else if (name) setAccount({ name });
       } catch (cause) {
         if (current) setAccount({ error: errorText(cause) });
       }
@@ -62,11 +72,25 @@ export function useLichessStudies({
         </button>
       </p>
     );
-  return (
-    <div className={`${library} ${groups}`}>
-      <StudyGroup key={account.name} name={account.name} {...props} />
-    </div>
-  );
+  if (!account.name)
+    return (
+      <section aria-label="My Lichess Studies">
+        <div className={head}>
+          <h2>Lichess</h2>
+        </div>
+        <p className={line}>
+          Connect your Lichess account in User, and your studies appear here.
+        </p>
+        <button
+          type="button"
+          className="actionButton mainButton"
+          onClick={() => app.tell("connectAccount", { service: "Lichess" })}
+        >
+          Open User
+        </button>
+      </section>
+    );
+  return <Studies key={account.name} name={account.name} app={app} />;
 }
 
 type Listing =
@@ -74,43 +98,54 @@ type Listing =
   | { kind: "Error"; message: string }
   | { kind: "Ready"; studies: LichessStudy[] };
 
-function StudyGroup({
-  name,
-  search,
-  busy,
-  onImport,
-}: Props & { name: string }) {
-  const [listing, setListing] = useState<Listing>();
-  const [title, setTitle] = useState("");
-  async function load() {
-    setListing({ kind: "Loading" });
-    try {
-      const { studies } = await ask({ type: "ListLichessStudies", name });
-      setListing({ kind: "Ready", studies });
-    } catch (cause) {
-      setListing({ kind: "Error", message: errorText(cause) });
-    }
+async function readStudies(name: string, show: (listing: Listing) => void) {
+  show({ kind: "Loading" });
+  try {
+    const { studies } = await ask({ type: "ListLichessStudies", name });
+    show({ kind: "Ready", studies });
+  } catch (cause) {
+    show({ kind: "Error", message: errorText(cause) });
   }
-  const term = searchText(search.trim());
-  const titleTerm = searchText(title.trim());
+}
+
+function Studies({ name, app }: { name: string; app: PageApp }) {
+  const { activity, entries } = useDatabases(false, false);
+  const busy = activity !== "Ready";
+  const [listing, setListing] = useState<Listing>({ kind: "Loading" });
+  const [title, setTitle] = useState("");
+  const [library, setLibrary] = useState<Record<string, string>>({});
+  useEffect(() => void readStudies(name, setListing), [name]);
+  // Every import and every removed database changes the entries.
+  useEffect(() => {
+    let current = true;
+    ask({ type: "ListLibraryStudies" }).then(
+      ({ studies }) => current && setLibrary(studies),
+      // Without the marks every study can still be imported.
+      () => current && setLibrary({}),
+    );
+    return () => {
+      current = false;
+    };
+  }, [entries, listing]);
+  const term = searchText(title.trim());
   const visible =
-    listing?.kind === "Ready"
+    listing.kind === "Ready"
       ? listing.studies.filter((study) => {
-          const name = searchText(study.name);
-          return name.includes(term) && name.includes(titleTerm);
+          return searchText(study.name).includes(term);
         })
       : null;
-  const limit = term || titleTerm ? undefined : shortList;
+  const start = ({ id, name: study }: LichessStudy, choosePlace: boolean) =>
+    importGames(
+      "Lichess",
+      study,
+      { type: "ImportLichessStudy", name, id },
+      { choosePlace },
+    );
   return (
-    <FileGroup
-      label="My Lichess Studies"
-      count={visible?.length ?? null}
-      searching={!!term && !!listing}
-      onExpand={() => {
-        if (!listing) void load();
-      }}
-      tools={
-        <div className={studyTools}>
+    <section aria-label="My Lichess Studies">
+      <div className={head}>
+        <h2>Lichess studies {visible && <span>{visible.length}</span>}</h2>
+        <div className={tools}>
           <input
             type="search"
             className={studySearch}
@@ -124,82 +159,121 @@ function StudyGroup({
             type="button"
             className={button}
             aria-label="Refresh Lichess studies"
-            disabled={busy || listing?.kind === "Loading"}
-            onClick={() => void load()}
+            disabled={busy || listing.kind === "Loading"}
+            onClick={() => void readStudies(name, setListing)}
           >
             <RefreshCw aria-hidden="true" />
             Refresh
           </button>
         </div>
-      }
-    >
-      {listing?.kind === "Loading" && (
-        <p className={line} role="status">
-          Loading studies…
-        </p>
-      )}
-      {listing?.kind === "Error" && (
-        <p className={refusal} role="status">
-          {listing.message}
-        </p>
-      )}
-      {visible && (
-        <>
-          <p className={line} role="status">
-            {visible.length
-              ? "Choose a study to import all chapters into a new database."
-              : term || titleTerm
+        <LatestImport place="Lichess" app={app} />
+      </div>
+      <p className={listing.kind === "Error" ? refusal : note} role="status">
+        {listing.kind === "Loading"
+          ? "Loading studies…"
+          : listing.kind === "Error"
+            ? listing.message
+            : visible?.length
+              ? `Connected as ${name}. Import saves all chapters of a study as a database with the study's name.`
+              : term
                 ? "No matching studies."
                 : "You have no studies on Lichess."}
-            {limit !== undefined &&
-              visible.length > limit &&
-              ` Showing ${limit} of ${visible.length} studies. Search titles to find the others.`}
-          </p>
-          <StudyList
-            studies={visible}
-            limit={limit}
-            busy={busy}
-            onImport={(id) => onImport(name, id)}
-          />
-        </>
+      </p>
+      {visible && (
+        <StudyList
+          studies={visible}
+          library={library}
+          busy={busy}
+          onOpen={(path) => openCollection(app, path)}
+          onImport={(study) => start(study, false)}
+          onChoosePlace={(study) => start(study, true)}
+        />
       )}
-    </FileGroup>
+    </section>
   );
 }
 
 export function StudyList({
   studies,
-  limit,
+  library,
   busy,
+  onOpen,
   onImport,
+  onChoosePlace,
 }: {
   studies: LichessStudy[];
-  limit?: number | undefined;
+  /** The databases of the studies that were imported before, by the ID of the study. */
+  library: Record<string, string>;
   busy: boolean;
-  onImport: (id: string) => void;
+  onOpen: (path: string) => void;
+  onImport: (study: LichessStudy) => void;
+  onChoosePlace: (study: LichessStudy) => void;
 }) {
   const names = new Map<string, number>();
   for (const { name } of studies) names.set(name, (names.get(name) ?? 0) + 1);
   return (
-    <ul>
-      {studies.slice(0, limit).map(({ name, id }) => {
+    <ul className={studyList}>
+      {studies.map((study) => {
+        const { name, id } = study;
         const duplicate = (names.get(name) ?? 0) > 1;
-        const label = duplicate ? `Import ${name} (${id})` : `Import ${name}`;
+        const label = duplicate ? `${name} (${id})` : name;
+        const title = (
+          <span className={studyName}>
+            {name}
+            {duplicate && <small className={studyId}>{id}</small>}
+          </span>
+        );
+        const path = library[id];
+        if (path)
+          return (
+            <li key={id}>
+              <span className={present}>
+                <Check aria-hidden="true" />
+                {title}
+                <small className={hint}>In your library</small>
+              </span>
+              <button
+                type="button"
+                aria-label={`Open ${label}`}
+                title={path}
+                onClick={() => onOpen(path)}
+              >
+                Open
+              </button>
+              <button
+                type="button"
+                aria-label={`Import ${label} again`}
+                title={`Import ${label} as another database`}
+                disabled={busy}
+                onClick={() => onImport(study)}
+              >
+                Import again
+              </button>
+            </li>
+          );
         return (
           <li key={id}>
             <button
               type="button"
-              className={open}
-              aria-label={label}
-              title={`${label}…`}
+              className={openStudy}
+              aria-label={`Import ${label}`}
+              title={`Import ${label} into your library`}
               disabled={busy}
-              onClick={() => onImport(id)}
+              onClick={() => onImport(study)}
             >
               <Download aria-hidden="true" />
-              <span>
-                {name}
-                {duplicate && <small>{id}</small>}
-              </span>
+              {title}
+              <small className={hint}>Import</small>
+            </button>
+            <button
+              type="button"
+              aria-label={`Choose a place for ${label}`}
+              title={`Import ${label} and choose where to save it…`}
+              disabled={busy}
+              onClick={() => onChoosePlace(study)}
+            >
+              <FolderInput aria-hidden="true" />
+              <span>Choose place…</span>
             </button>
           </li>
         );

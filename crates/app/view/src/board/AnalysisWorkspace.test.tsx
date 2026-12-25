@@ -49,6 +49,12 @@ vi.mock("react", async (original) => {
         },
       ];
     },
+    useRef(initial: unknown) {
+      const index = hooks.nextState++;
+      if (index === hooks.states.length)
+        hooks.states.push({ current: initial });
+      return hooks.states[index];
+    },
     useEffect,
     useLayoutEffect: useEffect,
   };
@@ -150,9 +156,9 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function render(focused = true) {
+function draw(focused = true) {
   hooks.nextState = 0;
-  const markup = renderToStaticMarkup(
+  return renderToStaticMarkup(
     <AnalysisWorkspace
       picture={picture}
       edit={edit}
@@ -160,10 +166,18 @@ function render(focused = true) {
       onSave={onSave}
     />,
   );
+}
+
+function runEffects() {
   for (const cleanup of cleanups) {
     if (typeof cleanup === "function") cleanup();
   }
   cleanups = hooks.effects.splice(0).map((run) => run());
+}
+
+function render(focused = true) {
+  const markup = draw(focused);
+  runEffects();
   return markup;
 }
 
@@ -193,6 +207,9 @@ function press(key: string, more: object = {}) {
   return event;
 }
 
+/** Waits until the workspace has heard the answers that are there. */
+const heard = () => new Promise((done) => setTimeout(done));
+
 function answer(next: GamePicture) {
   edit.mockImplementationOnce(async () => {
     picture = next;
@@ -206,7 +223,7 @@ test("a new reply gets a comment and an arrow beside the main line", async () =>
   answer(afterPetrov);
   await given(Board).onMove({ from: "g8", to: "f6", promotion: null });
   render();
-  expect(given(Board).picture.place).toEqual([0, 0, 0, 1]);
+  expect(given(Board).picture).toHaveProperty("place", [0, 0, 0, 1]);
 
   const commented = { ...afterPetrov, comment: "Petrov" };
   answer(commented);
@@ -225,6 +242,7 @@ test("a new reply gets a comment and an arrow beside the main line", async () =>
 
   answer({ ...afterKnight, revision: 5, notation: bothLines });
   press("ArrowLeft");
+  await heard();
   expect(render()).toContain('aria-label="Choose continuation"');
   expect(
     given(NotationFace).game.picture.notation[3]?.variations[0]?.[0]?.text,
@@ -238,8 +256,9 @@ test("a new reply gets a comment and an arrow beside the main line", async () =>
     hasNextMove: false,
   });
   press("End");
+  await heard();
   render();
-  expect(given(Board).picture.place).toEqual([0, 0, 0, 0]);
+  expect(given(Board).picture).toHaveProperty("place", [0, 0, 0, 0]);
 
   expect(edit.mock.calls).toEqual([
     [
@@ -270,7 +289,7 @@ test.each([
     ["Delete variation", false],
     ["Delete the rest", true],
   ]);
-  tools.find((tool) => tool.name === name)?.run(1);
+  tools.find((tool) => tool.name === name)?.run();
   expect(edit.mock.calls).toEqual([
     [
       {
@@ -291,7 +310,7 @@ test("Delete the rest needs a move that stays", () => {
     name: "Delete the rest",
     disabled: false,
   });
-  deleteRest()?.run(1);
+  deleteRest()?.run();
   expect(edit.mock.calls).toEqual([
     [
       {
@@ -327,6 +346,127 @@ test("a refused move or drawing leaves the board again", async () => {
   expect(given(Board).picture).toEqual(afterKnight);
 });
 
+/** An edit whose answer comes when the test wants it. */
+function hold() {
+  let settle: (next: GamePicture | null) => void = () => {};
+  edit.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
+  return async (next: GamePicture | null) => {
+    settle(next);
+    await heard();
+    // The browser can run the effects of the last drawing after an answer has arrived.
+    runEffects();
+    if (next) picture = next;
+    render();
+    render();
+  };
+}
+const played = () =>
+  edit.mock.calls.map(([intent]) =>
+    intent.type === "PlayMove"
+      ? [intent.revision, intent.from, intent.to, intent.promotion]
+      : intent.type,
+  );
+const petrov = { from: "g8", to: "f6", promotion: null };
+const takesPawn = { from: "f3", to: "e5", promotion: null };
+const pawnUp = { from: "d7", to: "d6", promotion: null };
+const legalAfterPetrov: GamePicture = {
+  ...afterPetrov,
+  legalMoves: [{ from: "f3", to: "e5", promotion: false }],
+};
+
+test("moves played before the answers are sent one by one in their order", async () => {
+  render();
+  const first = hold();
+  given(Board).onMove(petrov);
+  render();
+  given(Board).onMove(takesPawn);
+  render();
+  given(Board).onMove(pawnUp);
+  draw();
+  expect(given(Board).ahead?.moves).toEqual([petrov, takesPawn, pawnUp]);
+  expect(played()).toEqual([[3, "g8", "f6", null]]);
+
+  const second = hold();
+  await first(legalAfterPetrov);
+  expect(given(Board).ahead?.moves).toEqual([takesPawn, pawnUp]);
+  expect(played().slice(1)).toEqual([[4, "f3", "e5", null]]);
+
+  const third = hold();
+  await second({
+    ...afterPetrov,
+    revision: 5,
+    legalMoves: [{ from: "d7", to: "d6", promotion: false }],
+  });
+  expect(given(Board).ahead?.moves).toEqual([pawnUp]);
+  expect(played().slice(2)).toEqual([[5, "d7", "d6", null]]);
+  await third({ ...afterPetrov, revision: 6 });
+  expect(given(Board).ahead?.moves).toEqual([]);
+  expect(edit).toHaveBeenCalledTimes(3);
+});
+
+test("an illegal move leaves the board with all moves after it", async () => {
+  render();
+  const first = hold();
+  given(Board).onMove(petrov);
+  given(Board).onMove({ from: "f3", to: "f6", promotion: null });
+  given(Board).onMove(pawnUp);
+  await first({
+    ...legalAfterPetrov,
+    legalMoves: [
+      { from: "f3", to: "e5", promotion: false },
+      { from: "d7", to: "d6", promotion: false },
+    ],
+  });
+  expect(given(Board).ahead?.moves).toEqual([]);
+  expect(edit).toHaveBeenCalledTimes(1);
+});
+
+test("a refused move takes all moves after it with it, and the next one is sent again", async () => {
+  render();
+  const first = hold();
+  given(Board).onMove(petrov);
+  given(Board).onMove(takesPawn);
+  await first(null);
+  expect(given(Board).ahead?.moves).toEqual([]);
+  expect(edit).toHaveBeenCalledTimes(1);
+  hold();
+  given(Board).onMove(petrov);
+  expect(played()).toEqual([
+    [3, "g8", "f6", null],
+    [3, "g8", "f6", null],
+  ]);
+});
+
+test("a promotion among the waiting moves is sent once the player chose its piece", async () => {
+  render();
+  const first = hold();
+  const promotion = { from: "a7", to: "a8" };
+  given(Board).onMove(petrov);
+  given(Board).onMove({ ...promotion, promotion: null });
+  given(Board).onMove(pawnUp);
+  await first({
+    ...afterPetrov,
+    legalMoves: [{ ...promotion, promotion: true }],
+  });
+  expect(edit).toHaveBeenCalledTimes(1);
+  expect(given(Board).ahead?.moves).toHaveLength(2);
+  hold();
+  given(Board).onMove({ ...promotion, promotion: "queen" });
+  render();
+  expect(played().slice(1)).toEqual([[4, "a7", "a8", "queen"]]);
+  expect(given(Board).ahead?.moves).toEqual([
+    { ...promotion, promotion: "queen" },
+    pawnUp,
+  ]);
+  given(Board).ahead?.drop();
+  render();
+  expect(given(Board).ahead?.moves).toEqual([]);
+});
+
 test("a late refusal does not replace a newer picture", async () => {
   render();
   let refuse = () => {};
@@ -357,6 +497,74 @@ test.each([
   render();
   expect(press(key).preventDefault).toHaveBeenCalledOnce();
   expect(edit.mock.calls).toEqual([[{ type: "GoTo", place }]]);
+});
+
+const atStart: GamePicture = { ...afterKnight, place: [] };
+const steps = () =>
+  edit.mock.calls.map(([intent]) =>
+    intent.type === "GoTo" ? intent.place : intent.type,
+  );
+const isOffered = (markup: string, button: string) =>
+  !markup
+    .match(new RegExp(`<button[^>]*aria-label="${button}"[^>]*>`))?.[0]
+    .includes("disabled");
+
+test("steps before the answer go on from the last step", async () => {
+  picture = atStart;
+  expect(isOffered(render(), "Previous move")).toBe(false);
+  const first = hold();
+  press("ArrowRight");
+  expect(isOffered(render(), "Previous move")).toBe(true);
+  for (const key of ["ArrowRight", "ArrowRight", "ArrowRight", "ArrowLeft"]) {
+    press(key);
+    render();
+  }
+  expect(steps()).toEqual([[0]]);
+
+  const second = hold();
+  await first({ ...afterKnight, place: [0] });
+  expect(steps()).toEqual([[0], [0, 0, 0]]);
+  press("ArrowRight");
+  expect(isOffered(render(), "Next move")).toBe(false);
+  expect(press("ArrowRight").preventDefault).not.toHaveBeenCalled();
+
+  const third = hold();
+  await second(afterKnight);
+  await third({ ...afterKnight, place: [0, 0, 0, 0], hasNextMove: false });
+  expect(steps()).toEqual([[0], [0, 0, 0], [0, 0, 0, 0]]);
+  edit.mockResolvedValueOnce(null);
+  press("ArrowLeft");
+  expect(steps().slice(3)).toEqual([[0, 0, 0]]);
+});
+
+test("a click in the notation replaces the steps that wait", async () => {
+  picture = atStart;
+  render();
+  const first = hold();
+  press("ArrowRight");
+  render();
+  press("ArrowRight");
+  render();
+  given(NotationFace).game.edit({ type: "GoTo", place: [0, 0, 0, 0] });
+  render();
+  hold();
+  await first({ ...afterKnight, place: [0] });
+  expect(steps()).toEqual([[0], [0, 0, 0, 0]]);
+});
+
+test("a refused step takes the steps after it with it", async () => {
+  picture = atStart;
+  render();
+  const first = hold();
+  press("ArrowRight");
+  render();
+  press("ArrowRight");
+  render();
+  await first(null);
+  expect(steps()).toEqual([[0]]);
+  hold();
+  press("ArrowRight");
+  expect(steps()).toEqual([[0], [0]]);
 });
 
 test("a key that is not a step for this board stays with the page", () => {
@@ -439,7 +647,7 @@ test("the browser gets no control that it cannot serve", () => {
     "Delete variation",
     "Delete the rest",
   ]);
-  expect(given(Board)).toMatchObject({ menuWithoutTile: true });
+  expect(given(Board)).toMatchObject({ offersMenu: true });
   expect(given(Board).onAppearance).toBeUndefined();
   expect(given(NotationFace)).toMatchObject({ variationMenuOnly: true });
   expect(given(AnnotationPanel)).toMatchObject({ commentOnly: true });

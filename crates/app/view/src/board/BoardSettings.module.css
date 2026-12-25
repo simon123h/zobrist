@@ -2,15 +2,6 @@
   width: min(var(--board-settings-width), 94vw);
   max-height: 90vh;
   padding: var(--position-panel-padding);
-  border: 1px solid var(--game-data-line-color);
-  border-radius: var(--field-corner-radius);
-  box-shadow: var(--popover-shadow);
-  background: var(--background-color);
-  color: inherit;
-}
-
-.dialog::backdrop {
-  background: color-mix(in srgb, var(--tile-ground-color) 60%, transparent);
 }
 
 .settings {
@@ -281,18 +272,27 @@
   cursor: default;
 }
 
-.coordinates {
+.checkbox {
   display: flex;
   align-items: center;
   gap: var(--files-toolbar-gap);
   width: fit-content;
-  margin-top: var(--files-toolbar-gap);
   cursor: pointer;
 }
 
-.coordinates input {
+.checkbox input {
   margin: 0;
   accent-color: var(--analysis-accent);
+}
+
+.sizeRow + .checkbox {
+  margin-top: var(--files-toolbar-gap);
+}
+
+.note {
+  margin: var(--files-toolbar-gap) 0 0;
+  color: var(--analysis-muted);
+  font-size: var(--analysis-subtitle-size);
 }
 
 .drawingGuide {

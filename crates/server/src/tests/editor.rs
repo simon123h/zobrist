@@ -1,5 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
+use std::thread;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -8,6 +10,7 @@ use tower::ServiceExt as _;
 
 use super::analyses::{LIST, save};
 use super::{NF3, Preview, START, access_code, router};
+use crate::analyses::GAMES;
 
 const EDITOR: &str = "/api/analysis-editor";
 const REFERENCE: &str = "1. e4 e5 2. Nf3 Nc6 *";
@@ -73,6 +76,10 @@ async fn selecting_a_move_requires_an_account_and_keeps_the_pgn_bytes() {
     assert_eq!(picture["fen"], NF3);
     assert_eq!(picture["turn"], "black");
     assert_eq!(picture["lastMove"], json!({"from":"g1", "to":"f3"}));
+    assert_eq!(
+        picture["opening"],
+        json!({"code":"C40", "name":"King's Knight Opening"})
+    );
     assert_eq!(picture["hasNextMove"], true);
     assert_eq!(picture["inVariation"], false);
     let notation = picture["notation"].as_array().unwrap();
@@ -85,6 +92,25 @@ async fn selecting_a_move_requires_an_account_and_keeps_the_pgn_bytes() {
             .unwrap()
             .contains(&json!({"from":"g8", "to":"f6", "promotion":false}))
     );
+}
+
+#[tokio::test]
+async fn a_novelty_shows_as_n_behind_the_signs_of_the_move_and_the_position() {
+    let preview = Preview::new();
+    let pgn = "1. e4 $146 $7 $10 $1 $16 $3 $13 $2 $14 $4 $15 $5 $17 $6 $18 $19 $36 e5 $146 *";
+    let answer = preview
+        .edit(pgn, &json!([0]), &json!({"type":"Select"}))
+        .await;
+    assert_eq!(answer["pgn"], pgn);
+    let notation = &answer["picture"]["notation"];
+    assert_eq!(
+        notation[0]["symbols"],
+        json!([
+            "!", "!!", "?", "??", "!?", "?!", "=", "±", "∞", "⩲", "⩱", "∓", "+-", "-+", "N", "$7",
+            "$36"
+        ])
+    );
+    assert_eq!(notation[1]["symbols"], json!(["N"]));
 }
 
 #[tokio::test]
@@ -288,6 +314,32 @@ async fn an_empty_game_can_be_opened_and_started_without_writing_a_file() {
 }
 
 #[tokio::test]
+async fn a_refused_comment_says_what_to_change() {
+    let preview = Preview::new();
+    let too_long = "x".repeat(1024 * 1024 + 1);
+    for (text, message) in [
+        (
+            "Better is {5. d4}",
+            "Your comment contains }, which PGN cannot store. Remove it to go on.",
+        ),
+        (
+            &too_long,
+            "Your comment is too long or contains text that PGN cannot store. Change it to go on.",
+        ),
+    ] {
+        let body =
+            json!({"pgn":REFERENCE, "place":[0], "action":{"type":"SetComment", "text":text}});
+        let refused = preview
+            .api(
+                request(&preview.alice, body.to_string()),
+                StatusCode::UNPROCESSABLE_ENTITY,
+            )
+            .await;
+        assert_eq!(refused, json!({"error":message}));
+    }
+}
+
+#[tokio::test]
 async fn edits_leave_room_for_the_analysis_title_without_blocking_selection() {
     let preview = Preview::new();
     let comment = "x".repeat(1_048_552);
@@ -313,4 +365,47 @@ async fn edits_leave_room_for_the_analysis_title_without_blocking_selection() {
             StatusCode::PAYLOAD_TOO_LARGE,
         )
         .await;
+}
+
+#[tokio::test]
+async fn the_editor_refuses_a_game_that_is_too_long_to_save() {
+    let preview = Preview::new();
+    let body = |plies: usize| {
+        json!({"pgn":format!("{}*", "-- ".repeat(plies)), "place":[], "action":{"type":"Select"}})
+            .to_string()
+    };
+    // A game within the limit can still have an answer that is too large.
+    for (plies, status) in [
+        (50_000, StatusCode::PAYLOAD_TOO_LARGE),
+        (50_001, StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        preview
+            .api(request(&preview.alice, body(plies)), status)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn at_most_four_games_are_read_at_a_time() {
+    let preview = Preview::new();
+    let edit = json!({"pgn":REFERENCE, "place":[], "action":{"type":"Select"}}).to_string();
+    let draft = json!({"title":"Open game", "pgn":REFERENCE});
+    let places = GAMES.acquire_many(4).await.unwrap();
+    assert_eq!(GAMES.available_permits(), 0);
+    let waiting = [
+        request(&preview.alice, edit),
+        save(LIST, &preview.alice, &draft),
+    ]
+    .map(|request| tokio::spawn(preview.app.clone().oneshot(request)));
+    // Without the limit both answers take a few milliseconds.
+    tokio::task::spawn_blocking(|| thread::sleep(Duration::from_millis(300)))
+        .await
+        .unwrap();
+    for answer in &waiting {
+        assert!(!answer.is_finished());
+    }
+    drop(places);
+    for answer in waiting {
+        assert_eq!(answer.await.unwrap().unwrap().status(), StatusCode::OK);
+    }
 }

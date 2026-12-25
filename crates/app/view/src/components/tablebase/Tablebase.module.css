@@ -23,21 +23,60 @@
   font: inherit;
 }
 
-.controls button:disabled {
-  color: var(--dim-icon-button-color);
-}
-
-.summary,
 .refusal {
   margin: var(--position-button-gap) 0;
 }
 
 .summary {
+  color: var(--text-color);
   font-weight: var(--top-bar-name-weight);
 }
 
 .refusal {
   color: var(--refusal-color);
+}
+
+.refusal button {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-color);
+  font: inherit;
+  text-decoration: underline;
+}
+
+.win {
+  color: var(--analysis-accent);
+}
+
+.loss {
+  color: var(--refusal-color);
+}
+
+.moveList td button {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: var(--top-bar-name-weight);
+  text-align: left;
+  cursor: pointer;
+}
+
+.moveList tbody tr:hover {
+  background: var(--top-bar-background-color);
+}
+
+.moveList td:last-child {
+  font-variant-numeric: tabular-nums;
+}
+
+.summary small {
+  color: var(--file-line-color);
+  font-size: inherit;
+  font-weight: normal;
 }
 
 .moveList {

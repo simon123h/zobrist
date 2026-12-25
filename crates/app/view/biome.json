@@ -1,7 +1,13 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
   "files": {
-    "includes": ["**", "!dist", "!src/generated"]
+    "includes": [
+      "**",
+      "!dist",
+      "!src/generated",
+      "!src/web/rust",
+      "!src/web/stockfish"
+    ]
   },
   "formatter": {
     "indentStyle": "space"

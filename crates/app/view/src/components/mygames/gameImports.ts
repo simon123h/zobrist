@@ -18,27 +18,46 @@ function pageTask<Task>() {
   };
 }
 
-export type ImportJob = { busy: boolean; failed: boolean; message: string };
+export type ImportJob = {
+  busy: boolean;
+  failed: boolean;
+  message: string;
+  /** The database that holds the games of a finished import. */
+  path?: string | undefined;
+};
 
-/** What the last import did, in the words the page shows. */
-export function importReport({
-  added,
-  skipped,
-  leftOut,
-  path,
-}: {
+type Imported = {
   added: number;
   skipped: number;
   leftOut: number;
   path: string;
-}) {
-  const title = (path.split(/[\\/]/).pop() ?? "").replace(/\.zobrist$/i, "");
+};
+
+const databaseTitle = (path: string) =>
+  (path.split(/[\\/]/).pop() ?? "").replace(/\.zobrist$/i, "");
+
+/** Without a single known game there may be no database yet. */
+const holding = ({ added, skipped, path }: Imported) =>
+  added + skipped > 0 ? path : undefined;
+
+export function openImported(path: string, app: Pick<PageApp, "tell">) {
+  app.tell("openDatabase", {
+    path,
+    title: databaseTitle(path),
+    background: false,
+  });
+}
+
+/** What the last import did, in the words the page shows. */
+export function importReport({ added, skipped, leftOut, path }: Imported) {
   const games = (count: number) => `${count} ${count === 1 ? "game" : "games"}`;
   return [
-    added > 0 ? `Added ${games(added)} to ${title}.` : "No new games.",
-    skipped > 0 && `Skipped ${games(skipped)} already in the collection.`,
+    added > 0
+      ? `Added ${games(added)} to ${databaseTitle(path)}.`
+      : "No new games.",
+    skipped > 0 && `Skipped ${games(skipped)} already in the database.`,
     leftOut > 0 &&
-      `Left out ${games(leftOut)} that zobrist could not read, such as a chess variant.`,
+      `Left out ${games(leftOut)} that Zobrist could not read, such as a chess variant.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -47,6 +66,31 @@ export function importReport({
 /** An import or a download, with the name of the account it belongs to. */
 export type LichessJob = ImportJob & { name: string };
 export const lichessDownload = pageTask<LichessJob>();
+export const lichessImport = pageTask<LichessJob>();
+
+export async function importLichessGames(
+  name: string,
+  from: string,
+  to: string,
+  app: Pick<PageApp, "tell">,
+) {
+  if (lichessImport.current()?.busy) return;
+  const show = (
+    busy: boolean,
+    failed: boolean,
+    message: string,
+    path?: string,
+  ) => lichessImport.show({ name, busy, failed, message, path });
+  show(true, false, "Importing games…");
+  try {
+    const answer = await ask({ type: "ImportLichessGames", name, from, to });
+    show(false, false, importReport(answer), holding(answer));
+    if (answer.added > 0) app.tell("databaseWritten", { path: answer.path });
+    app.tell("libraryChanged", undefined);
+  } catch (cause) {
+    show(false, true, errorText(cause));
+  }
+}
 
 export async function downloadLichessGames(
   name: string,
@@ -120,7 +164,12 @@ export async function importChessComGames(
 ) {
   if (chessComImport.current()?.busy) return;
   const started = ++attempt;
-  const show = (busy: boolean, failed: boolean, message: string) => {
+  const show = (
+    busy: boolean,
+    failed: boolean,
+    message: string,
+    path?: string,
+  ) => {
     if (attempt === started)
       chessComImport.show({
         name,
@@ -128,13 +177,14 @@ export async function importChessComGames(
         busy,
         failed,
         message,
+        path,
         cancelling: false,
       });
   };
   show(true, false, "Importing games…");
   try {
     const answer = await ask({ type: "ImportChessComGames", name, month });
-    show(false, false, importReport(answer));
+    show(false, false, importReport(answer), holding(answer));
     if (answer.added > 0) app.tell("databaseWritten", { path: answer.path });
     app.tell("libraryChanged", undefined);
   } catch (cause) {

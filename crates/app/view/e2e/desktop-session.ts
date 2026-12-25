@@ -1,6 +1,7 @@
 import { strictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -10,15 +11,38 @@ import { reload } from "./board";
 
 const target = fileURLToPath(new URL("../../../../target", import.meta.url));
 
-export async function freePort() {
+async function listen(port: number) {
   const socket = createServer();
   await new Promise<void>((ready, reject) => {
-    socket.once("error", reject).listen(0, "127.0.0.1", ready);
+    socket.once("error", reject).listen(port, "127.0.0.1", ready);
   });
-  const address = socket.address();
-  await new Promise<void>((done) => socket.close(() => done()));
+  return socket;
+}
+
+/** A port that no other display gets while this process runs. */
+export async function freePort(): Promise<number> {
+  // An app that starts on a taken port runs without a driver, and its test then drives the window
+  // of another display. So this process keeps the port that the system picks, and the app gets the
+  // port at the same distance below it as in check-e2e.sh, which the system gives to nobody.
+  const address = (await listen(0)).unref().address();
   if (!address || typeof address === "string") throw Error("Expected a port");
-  return address.port;
+  const port = address.port - 30_000;
+  // WebdriverIO asks the driver with fetch, which refuses some ports up to 10080.
+  if (port <= 10_080) return freePort();
+  try {
+    const socket = await listen(port);
+    await new Promise<void>((done) => socket.close(() => done()));
+    return port;
+  } catch (error) {
+    // A program outside the tests can listen there.
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "EADDRINUSE"
+    )
+      return freePort();
+    throw error;
+  }
 }
 
 // Only a refused connection proves that the embedded driver has stopped listening.
@@ -50,12 +74,22 @@ export type Visit = (
   window: DesktopWindow,
 ) => Promise<void>;
 
+/** Makes the folder of the app, because the app welcomes a new player when it is missing. */
+export function makeProfile(data: string) {
+  mkdirSync(join(data, "io.github.echo8134.zobrist.nightly"), {
+    recursive: true,
+  });
+}
+
 export async function withDesktopApp(
   data: string,
   visit: Visit,
   env: Record<string, string> = {},
   exit: "close window" | "wait for exit" | "terminate process" = "close window",
+  player: "known" | "new" = "known",
+  startArguments: string[] = [],
 ) {
+  if (player === "known") makeProfile(data);
   const port = await freePort();
   const application = join(target, "debug", "zobrist-app");
   const stopSocket =
@@ -69,7 +103,7 @@ export async function withDesktopApp(
           : application,
       },
       "wdio:tauriServiceOptions": {
-        appArgs: stopSocket ? [stopSocket, application] : [],
+        appArgs: stopSocket ? [stopSocket, application] : startArguments,
       },
     },
     {
@@ -168,9 +202,14 @@ export function visitPage(
   );
 }
 
-/** Leaves only the Files tab, without a dialog, a menu or a choice that the window itself stores. */
+/**
+ * Leaves only the Files tab, without a dialog, a menu or a choice that the window itself stores.
+ * The sidebar is the exception: it starts open, because the tests measure the pages beside it.
+ */
 export async function startOver(app: WebdriverIO.Browser) {
-  await app.execute("localStorage.clear()");
+  await app.execute(
+    'localStorage.clear(); localStorage.setItem("zobrist.sidebarOpensAtStart", "true")',
+  );
   // A reload drops dialogs, drafts and documents. Rust restores the open boards.
   await reload(app);
   // A restored board has no section tab until the player chooses a page.

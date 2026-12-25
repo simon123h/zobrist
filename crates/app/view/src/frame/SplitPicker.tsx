@@ -2,6 +2,7 @@ import { Calendar, ChessPawn, Folder } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import mini from "../board/MiniSelection.module.css";
 import type { Change } from "../board/tabs";
+import { components } from "../components/list";
 import { ask, errorText } from "../ipc";
 import styles from "./Frame.module.css";
 
@@ -74,14 +75,16 @@ export function SplitPicker({
           <Folder aria-hidden="true" />
           Files
         </button>
-        <button
-          type="button"
-          disabled={opening}
-          onClick={() => change({ type: "choosePage", id, page: "Events" })}
-        >
-          <Calendar aria-hidden="true" />
-          Events
-        </button>
+        {components.some(({ name }) => name === "Events") && (
+          <button
+            type="button"
+            disabled={opening}
+            onClick={() => change({ type: "choosePage", id, page: "Events" })}
+          >
+            <Calendar aria-hidden="true" />
+            Events
+          </button>
+        )}
         {problem && <p role="alert">{problem}</p>}
       </div>
     </main>

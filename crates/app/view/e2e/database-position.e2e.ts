@@ -1,4 +1,11 @@
-import { mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "@wdio/globals";
@@ -10,12 +17,37 @@ import { answerNextPicker, importPgn, pick } from "./file-picker";
 import {
   allCollections,
   documentTab,
+  expectCollectionsReady,
   expectFilePickerReady,
   expectSelectedCollection,
+  useOnlyAs,
 } from "./library";
+import { nativeKey } from "./native-key";
 import { nativeClick, nativePointer } from "./native-pointer";
 import { removeFolder } from "./remove-folder";
-import { choose, inWindow, tile, tiles } from "./tiles";
+import {
+  boardAction,
+  choose,
+  inWindow,
+  type Rectangle,
+  tile,
+  tiles,
+} from "./tiles";
+
+/** Rates 1. e4 best and 1. e3 as dubious. */
+const engine = `#!/bin/sh
+echo $$ > "$0.pid"
+while read -r command; do
+  case "$command" in
+    uci) echo 'option name MultiPV type spin default 1 min 1 max 256'; echo uciok ;;
+    isready) echo readyok ;;
+    go*) echo 'info depth 9 multipv 1 score cp 30 pv e2e4'
+      echo 'info depth 9 multipv 2 score cp -50 pv e2e3'
+      echo 'bestmove e2e4' ;;
+    quit) rm "$0.pid"; exit ;;
+  esac
+done
+`;
 
 describe("the board's position in a collection", () => {
   let directory: string;
@@ -31,60 +63,237 @@ describe("the board's position in a collection", () => {
     importFixture(directory, browse, check);
   const onSharedCollection = shareCollections(false);
 
-  it("lists the assigned repertoire and lights up only the matching destination while dragging", async () => {
+  async function useAs(app: WebdriverIO.Browser, role: string) {
+    await allCollections(app);
+    await useOnlyAs(app, "Browse.zobrist", role);
+    await expect(app.$(`section[aria-label="${role}"]`)).toBeDisplayed();
+  }
+
+  /** Where the middle of each square is on the screen. */
+  async function places(app: WebdriverIO.Browser, squares: string[]) {
+    const points = String(
+      await app.execute(
+        `
+      const board = document.querySelector("main[data-game] cg-board").getBoundingClientRect();
+      return arguments[0].map(square => [
+        screenX + Math.floor(board.x + ("abcdefgh".indexOf(square[0]) + 0.5) * board.width / 8),
+        screenY + Math.floor(board.y + (8.5 - Number(square[1])) * board.height / 8)
+      ].join(" ")).join(",");
+    `,
+        squares,
+      ),
+    );
+    return points.split(",").map((point) => point.split(" "));
+  }
+
+  async function pointAt(app: WebdriverIO.Browser, square: string) {
+    const [place = []] = await places(app, [square]);
+    nativePointer("move", ...place);
+  }
+
+  /** Presses the button on the first square, checks each other square under the pointer and releases it on the last. */
+  async function dragThrough(
+    app: WebdriverIO.Browser,
+    squares: [string, ...string[]],
+    check: (square: string) => Promise<unknown>,
+    button = "1",
+  ) {
+    const points = await places(app, squares);
+    nativePointer("move", ...(points[0] ?? []), "press", button);
+    try {
+      for (const [index, square] of squares.entries()) {
+        if (index === 0) continue;
+        nativePointer("move", ...(points[index] ?? []));
+        await check(square);
+      }
+    } finally {
+      nativePointer("release", button);
+    }
+  }
+
+  /** Waits until exactly these squares have these marks, each written like "e4 best repertoire". */
+  const marked = (app: WebdriverIO.Browser, ...expected: string[]) =>
+    app.waitUntil(
+      async () =>
+        String(
+          await app.execute(`
+            return Array.from(document.querySelectorAll("main[data-game] [data-marked-square]"))
+              .map(square => [square.dataset.markedSquare, ...Array.from(square.children)
+                .map(mark => mark.dataset.mark)].join(" "))
+              .sort().join();
+          `),
+        ) === expected.join(),
+      { timeoutMsg: `Expected the marks ${expected.join() || "to go"}` },
+    );
+
+  it("lists the assigned repertoire and marks only the matching destination while pointing and dragging", async () => {
     await onCollection(async (app) => {
-      await allCollections(app);
-      await app.$("aria/Manage Browse.zobrist").click();
-      await app.$('[role="menu"]').$("aria/Use as").click();
-      await app
-        .$('[role="menu"][aria-label="Use as"]')
-        .$("aria/White repertoire")
-        .click();
-      await expect(
-        app.$('section[aria-label="White repertoire"]'),
-      ).toBeDisplayed();
+      await useAs(app, "White repertoire");
       await app.$("nav").$("aria/Opening repertoire").click();
       const page = app.$('main[data-section="Opening repertoire"]');
+      await expectCollectionsReady(app);
       await page
         .$('section[aria-label="White repertoire"]')
         .$("aria/Browse.zobrist")
         .click();
       await expectSelectedCollection(app, browse);
       await app.$("header").$("aria/New board").click();
-      const toggle = app.$('button[aria-label="Repertoire hints"]');
-      await expect(toggle).toHaveAttribute("aria-pressed", "false");
-      await toggle.click();
+      const toggle = app.$('button[aria-label="Repertoire moves"]');
       await expect(toggle).toHaveAttribute("aria-pressed", "true");
-      const hint = () => app.$("[data-repertoire-hint]");
-      await expect(hint()).not.toExist();
-      const points = await app.execute(`
-        const board = document.querySelector("main[data-game] cg-board").getBoundingClientRect();
-        return [2, 3, 4].map(rank => [
-          screenX + Math.floor(board.x + 4.5 * board.width / 8),
-          screenY + Math.floor(board.y + (8.5 - rank) * board.height / 8)
-        ].join(" ")).join(",");
-      `);
-      const [start, other, target] = String(points)
-        .split(",")
-        .map((point) => point.split(" "));
-      if (!start || !other || !target) throw new Error("Missing board squares");
-      nativePointer("move", ...start, "press", "1");
-      try {
-        nativePointer("move", ...target);
-        await expect(hint()).toBeDisplayed();
-        await expect(hint()).toHaveAttribute("data-repertoire-hint", "e4");
-        nativePointer("move", ...other);
-        await expect(hint()).not.toExist();
-        nativePointer("move", ...target);
-        await expect(hint()).toBeDisplayed();
-        await expect(hint()).toHaveAttribute("data-repertoire-hint", "e4");
-      } finally {
-        nativePointer("release", "1");
-      }
+      await marked(app);
+      await pointAt(app, "e2");
+      await marked(app, "e4 repertoire");
+      await pointAt(app, "e5");
+      await marked(app);
+      await dragThrough(app, ["e2", "e4", "e3", "e4"], () =>
+        marked(app, "e4 repertoire"),
+      );
       await expectMove(app, "e4");
-      await expect(hint()).not.toExist();
+      await marked(app);
       await toggle.click();
       await expect(toggle).toHaveAttribute("aria-pressed", "false");
+      await app.keys("ArrowLeft");
+      await pointAt(app, "d2");
+      await pointAt(app, "e2");
+      await marked(app);
+    });
+  });
+
+  it("gives hints for both sides from one repertoire for both colors", async () => {
+    const role = "Repertoire for both colours";
+    await onCollection(async (app) => {
+      await useAs(app, role);
+      await app.$("nav").$("aria/Opening repertoire").click();
+      const page = app.$('main[data-section="Opening repertoire"]');
+      await expect(
+        page.$(`section[aria-label="${role}"]`).$("aria/Browse.zobrist"),
+      ).toBeDisplayed();
+      await expect(page.$("p*=Use as")).not.toExist();
+      await app.$("header").$("aria/New board").click();
+      await expect(
+        app.$('button[aria-label="Repertoire moves"]'),
+      ).toHaveAttribute("aria-pressed", "true");
+      const hinted = (square: string) => marked(app, `${square} repertoire`);
+      await dragThrough(app, ["e2", "e4"], hinted);
+      await expectMove(app, "e4");
+      await dragThrough(app, ["e7", "e5"], hinted);
+      await expectMove(app, "e5");
+    });
+    await visitPage(directory, "Files", async (app) => {
+      await expect(
+        app.$(`section[aria-label="${role}"]`).$("aria/Browse.zobrist"),
+      ).toBeDisplayed();
+    });
+  });
+
+  it("marks the repertoire by the settings or by the choice of a board, never in the game", async () => {
+    /** Holds the pieces one after the other and puts each back on its square. */
+    const shown = async (
+      app: WebdriverIO.Browser,
+      squares: Record<string, string[]>,
+    ) => {
+      for (const [from, targets] of Object.entries(squares))
+        await dragThrough(app, [from, "e5", from], () =>
+          marked(app, ...targets.map((square) => `${square} repertoire`)),
+        );
+    };
+    const openings = { c2: ["c4"], e2: ["e4"], g1: ["f3"], h2: [] };
+    const replies = { a7: [], d7: ["d5"], g8: ["f6"] };
+    const none = { c2: [], e2: [], g1: [], h2: [] };
+    const toggle = (app: WebdriverIO.Browser) =>
+      app.$('button[aria-label="Repertoire moves"]');
+    const newBoard = (app: WebdriverIO.Browser) =>
+      app.$("header").$("aria/New board").click();
+    const setting = async (app: WebdriverIO.Browser) => {
+      await app.$("nav").$("aria/Settings").click();
+      return app.$(
+        '//main//label[normalize-space(text())="Highlight repertoire moves"]/input',
+      );
+    };
+    await onCollection(async (app) => {
+      await useAs(app, "Repertoire for both colours");
+      await newBoard(app);
+      await expect(toggle(app)).toHaveAttribute("aria-pressed", "true");
+      await shown(app, openings);
+      await play(app, "d2", "d4", "d4");
+      await shown(app, replies);
+      // The board draws once per frame, so the arrow has to show before the button goes up.
+      const drawn = () => app.$('[cgHash*=",h2,h4,green"]').waitForExist();
+      await dragThrough(app, ["h2", "h4"], drawn, "3");
+      const pgn = async () =>
+        String(
+          await app.execute(`
+            const game = Number(document.querySelector("main[data-game]").dataset.game);
+            return window.__TAURI_INTERNALS__.invoke("answer", {request:{type:"GamePgn", game}})
+              .then(({ text }) => text);
+          `),
+        );
+      await app.waitUntil(async () => (await pgn()).includes("%cal"));
+      expect(await pgn()).toContain("1. d4 {[%cal Gh2h4]} *");
+      await shown(app, replies);
+      await play(app, "a7", "a6", "a6");
+      await shown(app, { c2: [], g1: [] });
+      await app.keys("ArrowLeft");
+      await shown(app, replies);
+      await toggle(app).click();
+      await shown(app, { a7: [], d7: [], g8: [] });
+
+      const highlight = await setting(app);
+      await expect(highlight).toBeChecked();
+      await highlight.click();
+      await expect(highlight).not.toBeChecked();
+      await newBoard(app);
+      await expect(toggle(app)).toHaveAttribute("aria-pressed", "false");
+      await shown(app, none);
+      await toggle(app).click();
+      await shown(app, openings);
+    });
+    await visitPage(directory, "Files", async (app) => {
+      await expect(await setting(app)).not.toBeChecked();
+      await newBoard(app);
+      await expect(toggle(app)).toHaveAttribute("aria-pressed", "false");
+      await shown(app, none);
+    });
+  });
+
+  it("frames the squares of a held piece by the engine and by the repertoire", async () => {
+    const profile = join(
+      directory,
+      "data",
+      "io.github.echo8134.zobrist.nightly",
+    );
+    const program = join(directory, "Tester");
+    writeFileSync(program, engine, { mode: 0o700 });
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "engines.json"), JSON.stringify([program]));
+    await onCollection(async (app) => {
+      const toggle = async (name: string) => {
+        await app.$("nav").$("aria/Settings").click();
+        await app
+          .$(`//main//label[normalize-space(text())="${name}"]/input`)
+          .click();
+      };
+      const liveAnalysis = "Colour the squares of a held piece";
+      await useAs(app, "White repertoire");
+      await app.$("header").$("aria/New board").click();
+      await expect(app.$('button[aria-label="Repertoire moves"]')).toExist();
+      await pointAt(app, "e2");
+      await marked(app, "e4 repertoire");
+      await dragThrough(app, ["e2", "e3", "e2"], () =>
+        marked(app, "e3 dubious", "e4 repertoire"),
+      );
+      await toggle("Rate repertoire moves too");
+      await app.$("header [role=tab][data-board-tab]").click();
+      await dragThrough(app, ["e2", "e3", "e4"], () =>
+        marked(app, "e3 dubious", "e4 best repertoire"),
+      );
+      await expectMove(app, "e4");
+      await marked(app);
+      expect(existsSync(`${program}.pid`)).toBe(true);
+      await toggle(liveAnalysis);
+      await app.waitUntil(() => !existsSync(`${program}.pid`), {
+        timeoutMsg: "Expected the engine to end with the setting",
+      });
     });
   });
 
@@ -274,8 +483,6 @@ describe("the board's position in a collection", () => {
         preview().$('nav[aria-label="Game notation"]').$(`button=${label}`);
       const insert = () => preview().$("button=Insert");
       const notation = () => tile("Notation", app);
-      const tool = (name: string) =>
-        notation().$(`button[aria-label="${name}"]`);
       const current = () => notation().$('ol button[aria-current="true"]');
       const mainLine = "ol:not(ol ol) > li > span > button";
       const sideLine = "ol ol > li > span > button";
@@ -372,14 +579,14 @@ describe("the board's position in a collection", () => {
         .click();
       await expectText(() => current(), "g6");
 
-      await tool("Undo").click();
+      await boardAction("Undo", app).click();
       await expect(notation().$("ol ol")).not.toExist();
       expect(await moves(mainLine)).toEqual(["Nf3", "Nf6", "g3", "g6", "Bg2"]);
       await expectText(() => current(), "g6");
-      await tool("Redo").click();
+      await boardAction("Redo", app).click();
       await expect(notation().$$(sideLine)).toBeElementsArrayOfSize(3);
 
-      await tool("Save").click();
+      await boardAction("Save", app).click();
       const dialog = app.$("dialog:modal");
       await expect(dialog.$("h2")).toHaveText("Save game");
       await answerNextPicker("PickPgnPath", study, app);
@@ -402,7 +609,11 @@ describe("the board's position in a collection", () => {
         "aria-selected",
         "true",
       );
-      await app.$("main:not([hidden]) table tbody tr").click();
+      await nativeClick(
+        app,
+        app.$("main:not([hidden]) table tbody tr"),
+        "double",
+      );
       await expect(boards()).toBeElementsArrayOfSize(2);
       await expect(notation().$$(sideLine)).toBeElementsArrayOfSize(3);
       expect(await moves(sideLine)).toEqual(["d4", "d5", "Bg2"]);
@@ -488,6 +699,50 @@ describe("the board's position in a collection", () => {
     });
   });
 
+  it("cites and inserts a matching game from the list beside the board", async () => {
+    await onSharedCollection(async (app, _browse) => {
+      await app.$("header").$("aria/New board").click();
+      await choose("View", "Add database", app);
+      const pane = () => tile("Database", app);
+      const act = async (name: string) => {
+        await nativeClick(
+          app,
+          pane()
+            .$('table[aria-label="Matching games"]')
+            .$('button[aria-label="Select Ada – Ben"]'),
+          "right",
+        );
+        await app
+          .$('[role="menu"][aria-label="Game actions"]')
+          .$(`[role="menuitem"][aria-label="${name}"]`)
+          .click();
+      };
+      await act("Cite in New game");
+      const cited = pane().$(
+        "p=Cited at the start. Reference Games has a copy.",
+      );
+      await expect(cited).toBeDisplayed();
+      // The line is as high as its text and leaves the rest of the tile to the games.
+      const spare = await app.execute(
+        `const text = document.createRange();
+        text.selectNodeContents(arguments[0]);
+        const { paddingTop, paddingBottom } = getComputedStyle(arguments[0]);
+        return arguments[0].clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom) - text.getBoundingClientRect().height;`,
+        await cited.getElement(),
+      );
+      expect(Number(spare)).toBeLessThan(10);
+      await expect(
+        tile("Notation", app).$("button*=Ada – Ben"),
+      ).toBeDisplayed();
+      await act("Insert into New game");
+      await expect(tile("Notation", app).$("button=e4")).toBeDisplayed();
+      await act("Insert into New game");
+      await expect(
+        pane().$("p=New game already has all moves of this game"),
+      ).toBeDisplayed();
+    });
+  });
+
   it("keeps a whole game in view below many moves and reaches it by keyboard", async () => {
     const source = join(directory, "First moves.pgn");
     const first =
@@ -512,8 +767,8 @@ describe("the board's position in a collection", () => {
         pane.$$('table[aria-label="Moves played"] tbody tr'),
       ).toBeElementsArrayOfSize(20);
       const games = pane.$('table[aria-label="Matching games"]');
-      await expect(games.$$("tbody tr")).toBeElementsArrayOfSize(5);
-      await expect(pane.$("span=1–5 of 20 games")).toBeDisplayed();
+      await expect(games.$$("tbody tr")).toBeElementsArrayOfSize(20);
+      await expect(pane.$("span=20 games")).toBeDisplayed();
       for (const [width, height] of [
         [1280, 800],
         [640, 720],
@@ -549,6 +804,129 @@ describe("the board's position in a collection", () => {
     });
   });
 
+  it("puts the games beside the moves in a wide, low tile and keeps the border that the player drags", async () => {
+    const border = 'hr[aria-label="Resize moves and games"]';
+    type Box = Rectangle & Record<"left" | "top" | "right" | "bottom", number>;
+    const layout = (tree: unknown) =>
+      JSON.stringify({
+        layout: "Custom",
+        tiles: ["Board", "Notation", "Database"].map((name) => ({
+          name,
+          kind: name,
+        })),
+        tree,
+      });
+    const belowTheBoard = layout({
+      direction: "column",
+      parts: [
+        {
+          share: 0.6,
+          tree: {
+            direction: "row",
+            parts: [
+              { share: 0.5, tree: "Board" },
+              { share: 0.5, tree: "Notation" },
+            ],
+          },
+        },
+        { share: 0.4, tree: "Database" },
+      ],
+    });
+    const besideTheBoard = layout({
+      direction: "row",
+      parts: [
+        { share: 0.4, tree: "Board" },
+        { share: 0.3, tree: "Notation" },
+        { share: 0.3, tree: "Database" },
+      ],
+    });
+    /** Opens a board with the layout and waits until its database tile shows games. */
+    async function openBoard(app: WebdriverIO.Browser, saved: string) {
+      await app.execute(
+        'localStorage.setItem("zobrist.nightly.defaultLayout.v1", arguments[0]);',
+        saved,
+      );
+      const tabs = () => app.$$("header [data-board-tab]");
+      const open = await tabs().length;
+      await app.$("header").$("aria/New board").click();
+      // Until the new tab is there, the lookup below finds the list of the board before it.
+      await expect(tabs()).toBeElementsArrayOfSize(open + 1);
+      await expect(
+        tile("Database", app).$('table[aria-label="Matching games"]'),
+      ).toBeDisplayed();
+    }
+    const boxes = (app: WebdriverIO.Browser) =>
+      inWindow<Record<"moves" | "line" | "games", Box>>(
+        app,
+        `const line = document.querySelector('main:not([hidden]) ' + arguments[0]);
+        return Object.fromEntries([
+          ["moves", line.previousElementSibling], ["line", line], ["games", line.nextElementSibling],
+        ].map(([name, element]) => [name, element.getBoundingClientRect().toJSON()]));`,
+        border,
+      );
+    async function drag(app: WebdriverIO.Browser, x: number, y: number) {
+      const { line } = await boxes(app);
+      const [left, top] = String(
+        await app.execute('return screenX + " " + screenY;'),
+      )
+        .split(" ")
+        .map(Number);
+      const from = [
+        (left ?? 0) + line.x + line.width / 2,
+        (top ?? 0) + line.y + line.height / 2,
+      ].map(Math.round);
+      nativePointer("move", ...from.map(String), "press", "1");
+      nativePointer(
+        "move",
+        String((from[0] ?? 0) + x),
+        String((from[1] ?? 0) + y),
+        "release",
+        "1",
+      );
+    }
+    await onCollection(async (app) => {
+      await app.setWindowSize(1280, 800);
+      await openBoard(app, belowTheBoard);
+      const wide = await boxes(app);
+      expect(wide.games.left).toBeGreaterThanOrEqual(wide.moves.right);
+      expect(wide.games.top).toBe(wide.moves.top);
+      expect(wide.games.height).toBe(wide.moves.height);
+      await drag(app, -120, 0);
+      await app.waitUntil(async () => {
+        const { games } = await boxes(app);
+        return Math.abs(games.width - wide.games.width - 120) < 12;
+      });
+      await expect(tile("Database", app).$(border)).toHaveAttribute(
+        "aria-valuenow",
+        "32",
+      );
+
+      await openBoard(app, besideTheBoard);
+      const narrow = await boxes(app);
+      expect(narrow.games.top).toBeGreaterThanOrEqual(narrow.moves.bottom);
+      expect(narrow.games.left).toBe(narrow.moves.left);
+      await drag(app, 0, 100);
+      await app.waitUntil(
+        async () => (await boxes(app)).moves.height > narrow.moves.height + 50,
+      );
+      await nativeClick(app, tile("Database", app).$(border), "double");
+      await app.waitUntil(
+        async () => (await boxes(app)).moves.height === narrow.moves.height,
+      );
+    });
+    await visitPage(directory, "Files", async (app) => {
+      await app.setWindowSize(1280, 800);
+      await openBoard(app, belowTheBoard);
+      const line = tile("Database", app).$(border);
+      await expect(line).toHaveAttribute("aria-valuenow", "32");
+      await app.execute("arguments[0].focus();", await line.getElement());
+      nativeKey("home");
+      await expect(line).toHaveAttribute("aria-valuenow", "20");
+      nativeKey("right");
+      await expect(line).toHaveAttribute("aria-valuenow", "22");
+    });
+  }).timeout(60000);
+
   it("offers a named database and a separate comparison beside the engine", async () => {
     await onSharedCollection(async (app, browse) => {
       await app.$("header").$("aria/New board").click();
@@ -568,13 +946,18 @@ describe("the board's position in a collection", () => {
         "Edit",
         "View",
         "Layout",
+        "Analysis",
+        "Training",
+        "Save",
+        "Undo",
+        "Redo",
         "Start engine analysis",
         "Engine options",
         "Compare",
         "Database options",
         "Zobrist Cloud",
         "Cloud options",
-        "Repertoire hints",
+        "Repertoire moves",
       ]);
       await tools.click();
       const menu = app.$('[role="menu"][aria-label="Database options"]');

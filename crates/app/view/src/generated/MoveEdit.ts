@@ -4,4 +4,8 @@ import type { MoveAction } from "./MoveAction";
 /**
  * A move targeted in one picture of an open game.
  */
-export type MoveEdit = { game: number, revision: number, editRevision: number, place: Array<number>, action: MoveAction, };
+export type MoveEdit = { 
+/**
+ * The open game's number.
+ */
+game: number, revision: number, editRevision: number, place: Array<number>, action: MoveAction, };

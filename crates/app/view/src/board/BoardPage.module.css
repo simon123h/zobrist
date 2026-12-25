@@ -102,20 +102,6 @@
   grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 110px);
 }
 
-/* The tile controls only need space in the row when they reach the board column. */
-.tileBoard .playerRow:first-child {
-  --above: calc((100cqh - var(--board-size)) / 2 - var(--player-height));
-  --beside: calc((100cqw - var(--board-size)) / 2);
-  --overlap: sign(
-    max(0px, var(--tile-close-inset) + var(--close-button-size) - var(--above))
-  );
-  padding-right: max(
-    var(--board-label-padding),
-    (var(--board-top-room) - var(--beside)) *
-    var(--overlap)
-  );
-}
-
 .playerLabel {
   flex: 1;
   min-width: 0;
@@ -406,4 +392,44 @@
   padding: var(--refused-save-padding);
   color: var(--refusal-color);
   font-size: var(--refused-save-size);
+}
+
+/* A phone held sideways is too low for rows above and below the board, so they stand beside it. */
+@media (min-aspect-ratio: 8 / 5) and (max-height: 500px) and (pointer: coarse) {
+  .tileBoard .withPlayers:has(.playerRow) {
+    --control-height: 0px;
+    --beside-board: calc(3 * var(--player-control-width) + var(--tile-gap));
+    --board-size: round(
+      down,
+      min(100cqw - var(--beside-board), 100cqh),
+      calc(var(--board-squares-per-side) * 1px)
+    );
+    display: grid;
+    grid-template: auto minmax(0, 1fr) / var(--board-size) minmax(0, 1fr);
+    column-gap: var(--tile-gap);
+    width: calc(var(--board-size) + var(--beside-board));
+  }
+  .withPlayers > :not(.playerRow) {
+    grid-area: 1 / 1 / -1 / 2;
+  }
+  .withPlayers > .playerRow {
+    grid-column: 2;
+    min-width: 0;
+  }
+  .withPlayers > .playerRow:last-child {
+    align-self: end;
+    grid-template: var(--player-height) auto / minmax(0, 1fr) auto;
+    height: auto;
+    padding-inline: 0;
+  }
+  .playerLabel {
+    margin-inline-start: 0;
+  }
+  .playerRow[data-has-moves] .navigation {
+    --icon-button-width: var(--player-control-width);
+    grid-area: 2 / 1 / auto / -1;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    min-width: 0;
+  }
 }

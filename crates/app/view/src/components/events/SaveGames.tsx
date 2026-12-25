@@ -136,7 +136,7 @@ export function SaveGames({
             Cancel
           </button>
           <button
-            className="actionButton"
+            className="actionButton mainButton"
             type="submit"
             disabled={!path || saving}
           >

@@ -28,12 +28,18 @@ vi.mock("./DatabasesPage", () => ({
   useDatabases: () => ({
     versions: new Map(),
     cards: {
-      "Mega.zobrist": { role: "Reference" },
-      "Corr.zobrist": { role: "BlackRepertoire" },
-      "Club.zobrist": { role: "WhiteRepertoire" },
-      "Removed.zobrist": { role: "WhiteRepertoire" },
+      "Mega.zobrist": { uses: ["Reference"] },
+      "Corr.zobrist": { uses: ["BlackRepertoire"] },
+      "Club.zobrist": { uses: ["WhiteRepertoire"] },
+      "Lines.zobrist": { uses: ["WhiteRepertoire", "BlackRepertoire"] },
+      "Removed.zobrist": { uses: ["WhiteRepertoire"] },
     },
-    entries: ["Mega.zobrist", "Corr.zobrist", "Club.zobrist"].map((path) => ({
+    entries: [
+      "Mega.zobrist",
+      "Corr.zobrist",
+      "Club.zobrist",
+      "Lines.zobrist",
+    ].map((path) => ({
       name: path,
       path,
     })),
@@ -96,7 +102,7 @@ test("hints query registered sources for the moving side and ignore old answers"
     type: "RepertoireMoves",
     game: 7,
     revision: 3,
-    paths: ["Club.zobrist"],
+    paths: ["Club.zobrist", "Lines.zobrist"],
   });
   leave?.();
   const skip = show("black", 4);
@@ -117,7 +123,7 @@ test("hints query registered sources for the moving side and ignore old answers"
     type: "RepertoireMoves",
     game: 7,
     revision: 6,
-    paths: ["Corr.zobrist"],
+    paths: ["Corr.zobrist", "Lines.zobrist"],
   });
   disable?.();
   expect(onMoves).toHaveBeenLastCalledWith([]);
@@ -165,7 +171,20 @@ function matches(total: number, moves = ["Nc6"]): DatabasePositionAnswer {
   };
 }
 
-test("Moves shows a few matching games from the same answer and opens one at its ply", async () => {
+test("the menu of a tile lists the local databases and no online source", () => {
+  const pane = render({});
+  const menu = pane.slice(pane.indexOf("<select"), pane.indexOf("</select>"));
+  expect(menu).toContain('aria-label="Reference database"');
+  expect(menu.match(/(?<=<option[^>]*>)[^<]+/g)).toEqual([
+    "Mega.zobrist",
+    "Corr.zobrist",
+    "Club.zobrist",
+    "Lines.zobrist",
+  ]);
+  expect(menu).not.toContain("Lichess");
+});
+
+test("Moves shows the matching games from the same answer and opens one at its ply", async () => {
   const answer = matches(7);
   remembered.answer = answer;
   const pane = render({});
@@ -176,9 +195,8 @@ test("Moves shows a few matching games from the same answer and opens one at its
   expect(pane.indexOf('aria-label="Moves played"')).toBeLessThan(
     pane.indexOf('aria-label="Matching games"'),
   );
-  expect(pane).toContain("1–5 of 7 games");
-  expect(pane).toContain("Ada 5");
-  expect(pane).not.toContain("Ada 6");
+  expect(pane).toContain("<span>7 games</span>");
+  expect(pane).toContain("Ada 7");
   expect(pane).toContain("2024.03.01");
   expect(pane).not.toContain("Next</button>");
 

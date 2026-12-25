@@ -55,13 +55,14 @@
   color: var(--dim-icon-button-color);
 }
 
-.menu button[role="menuitemcheckbox"],
-.menu:has([aria-checked]) button {
+/* With icons, check marks or signs, every name of the menu starts in the same column. */
+.menu:has(.leading, .signColumn, [aria-checked]) button {
   display: grid;
   grid-auto-flow: column;
   grid-template-columns: var(--icon-button-icon-size) 1fr;
+  column-gap: var(--analysis-label-gap);
 
-  &:not([aria-checked="true"])::before {
+  &:not([aria-checked="true"], :not([aria-checked]):has(> .leading))::before {
     content: "";
   }
 }
@@ -72,10 +73,39 @@
     ) 1fr;
 }
 
+.menu button:has(> .signColumn) {
+  grid-template-columns: var(--icon-button-icon-size) var(--menu-sign-width) 1fr;
+}
+
+.signColumn {
+  color: var(--analysis-accent);
+  font-size: var(--analysis-reading-size);
+  text-align: center;
+}
+
+.menu button > span:not(.described) {
+  margin-left: var(--analysis-label-gap);
+  color: var(--analysis-muted);
+}
+
 .menu button svg {
   width: var(--icon-button-icon-size);
   height: var(--icon-button-icon-size);
   stroke-width: var(--icon-button-icon-stroke);
+}
+
+.described {
+  display: grid;
+  padding-block: var(--tab-strip-gap);
+}
+
+.described small {
+  color: var(--analysis-muted);
+  font-size: var(--analysis-subtitle-size);
+}
+
+.menu button:disabled small {
+  color: inherit;
 }
 
 .menu hr {

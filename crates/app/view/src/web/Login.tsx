@@ -8,8 +8,7 @@ import {
   readSession,
   type User,
 } from "./api";
-import googleDark from "./google-Dark.png";
-import googleLight from "./google-Light.png";
+import { forgetGames, unsavedGames } from "./boards";
 
 export type Session = { api: Client; user: User; editor?: Editor | undefined };
 export type LockedDraft = { owner: string; editor: Editor };
@@ -45,25 +44,115 @@ export async function openSession(
 
 export function loginMessage(result: string | null) {
   if (result === null) return "";
-  if (result === "cancelled") return "Google sign-in was cancelled.";
-  if (result === "denied") return "Google sign-in was denied.";
-  return "Google sign-in failed. Try again.";
+  if (result === "cancelled") return "Sign-in was cancelled.";
+  if (result === "denied") return "Sign-in was denied.";
+  return "Sign-in failed. Try again.";
+}
+
+/** Replaces the workspace while an account has no access. */
+export function NoAccess({
+  user,
+  nonce,
+  dirty,
+  check,
+  signOut,
+}: {
+  user: User;
+  nonce: string | null;
+  dirty: boolean;
+  check: () => Promise<void>;
+  signOut: () => void;
+}) {
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  return (
+    <main className="login">
+      <div>
+        <h1 className="brand">Zobrist</h1>
+        <p>
+          {user.state === "waiting"
+            ? "Your account is waiting for approval."
+            : "Your account is blocked."}
+        </p>
+        <p>Signed in as {user.email ?? user.name}</p>
+        {notice && <p role="alert">{notice}</p>}
+        <button
+          type="button"
+          className="primary"
+          disabled={pending}
+          onClick={async () => {
+            setNotice("");
+            setPending(true);
+            try {
+              await check();
+            } catch (error) {
+              setNotice(message(error));
+            } finally {
+              setPending(false);
+            }
+          }}
+        >
+          Check again
+        </button>
+        <form
+          action="/auth/logout"
+          method="post"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const form = event.currentTarget;
+            const kept = await unsavedGames(user.id).catch(() => 0);
+            // With a session on the server the browser itself asks about the edits of this page.
+            const asks = kept > 0 || (dirty && !nonce);
+            if (
+              asks &&
+              !window.confirm("Discard unsaved changes and sign out?")
+            )
+              return;
+            await forgetGames().catch(() => {});
+            // This submit asks no further questions here.
+            if (nonce) form.submit();
+            else signOut();
+          }}
+        >
+          {nonce && <input type="hidden" name="nonce" value={nonce} />}
+          <button type="submit" className="code">
+            Sign out
+          </button>
+        </form>
+      </div>
+    </main>
+  );
 }
 
 type Props = {
-  google: boolean;
+  /** Unknown until the server has answered. */
+  google: boolean | undefined;
+  /** The address asked for the access code field. */
+  code?: boolean;
   resume?: boolean;
   error: string;
   recovery?: "google" | "code" | undefined;
   signIn: (credentials: string | BrowserSession) => Promise<boolean>;
 };
 
-export function Login({ google, resume, recovery, error, signIn }: Props) {
+export function Login({
+  google,
+  code: codeRequested = false,
+  resume,
+  recovery,
+  error,
+  signIn,
+}: Props) {
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState(error);
-  const [codeShown, setCodeShown] = useState(recovery === "code");
+  const [codeShown, setCodeShown] = useState(
+    codeRequested || recovery === "code",
+  );
   const codeField = useRef<HTMLInputElement>(null);
   const recoverGoogle = recovery === "google";
+  const newTab = recoverGoogle
+    ? { target: "_blank", rel: "noopener" }
+    : undefined;
 
   // The field loses focus while a submitted code is checked, so a retry needs it back too.
   useEffect(() => {
@@ -76,7 +165,7 @@ export function Login({ google, resume, recovery, error, signIn }: Props) {
     try {
       const credentials = code ?? (await readSession());
       if (typeof credentials !== "string" && !credentials.nonce) {
-        setNotice("Sign in with Google first, then return to this tab.");
+        setNotice("Sign in first, then return to this tab.");
       } else if (!(await signIn(credentials))) {
         setNotice(
           recoverGoogle
@@ -96,7 +185,7 @@ export function Login({ google, resume, recovery, error, signIn }: Props) {
       <main className="login">
         <div>
           <h1 className="brand">Zobrist</h1>
-          <p>There is already a Google session in this browser.</p>
+          <p>This browser is already signed in.</p>
           <form action="/" method="get">
             <button type="submit" className="primary">
               Continue existing session
@@ -113,32 +202,23 @@ export function Login({ google, resume, recovery, error, signIn }: Props) {
           <p>
             Keep this tab open to recover your edits.{" "}
             {recoverGoogle
-              ? "Sign in with the same Google account in the new tab, then return here."
+              ? "Sign in with the same account in the new tab, then return here."
               : "Enter the access code for the same account."}
           </p>
         )}
         {google && recovery !== "code" && (
-          <form
-            action="/auth/google"
-            method="post"
-            target={recoverGoogle ? "_blank" : undefined}
-            rel={recoverGoogle ? "noopener" : undefined}
-          >
-            <button type="submit" className="google" disabled={pending}>
-              <picture>
-                <source
-                  srcSet={googleDark}
-                  media="(prefers-color-scheme: dark)"
-                />
-                <img
-                  src={googleLight}
-                  width="198"
-                  height="44"
-                  alt="Sign in with Google"
-                />
-              </picture>
-            </button>
-          </form>
+          <>
+            <form {...newTab} action="/auth/google" method="post">
+              <button type="submit" className="google" disabled={pending}>
+                Sign in with Google
+              </button>
+            </form>
+            <form {...newTab} action="/auth/email" method="post">
+              <button type="submit" className="email" disabled={pending}>
+                Continue with email
+              </button>
+            </form>
+          </>
         )}
         {notice && <p role="alert">{notice}</p>}
         {recoverGoogle ? (
@@ -181,13 +261,15 @@ export function Login({ google, resume, recovery, error, signIn }: Props) {
             </button>
           </form>
         ) : (
-          <button
-            type="button"
-            className="code"
-            onClick={() => setCodeShown(true)}
-          >
-            Use an access code
-          </button>
+          google === false && (
+            <button
+              type="button"
+              className="code"
+              onClick={() => setCodeShown(true)}
+            >
+              Use an access code
+            </button>
+          )
         )}
       </div>
     </main>

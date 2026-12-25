@@ -1,0 +1,42 @@
+[package]
+name = "zobrist-stockfish"
+description = "Runs Stockfish inside the app, where the system lets no app start another program."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+links = "zobrist-stockfish"
+
+# The lints of the workspace, except that this crate alone may hold unsafe code. Cargo lets a crate
+# take all of the workspace's lints or none.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(stockfish)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+let_underscore_must_use = "warn"
+mod_module_files = "warn"
+wildcard_enum_match_arm = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+
+[build-dependencies]
+cc = { version = "1.11.3", features = ["parallel"] }

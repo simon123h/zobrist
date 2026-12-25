@@ -13,7 +13,7 @@ type OpenCreditLink = (link: CloudCreditLink) => void;
 
 // The credit is fixed here, so no address or license is ever read from what an account lists.
 export const creditedArchive = "archive";
-const creditLinks = {
+export const creditLinks = {
   source: {
     address: "https://lumbrasgigabase.com/",
     label: "Lumbra’s Gigabase",

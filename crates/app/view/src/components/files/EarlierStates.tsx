@@ -1,11 +1,13 @@
 import {
   type ReactNode,
+  use,
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { Answered } from "../../component";
 import styles from "../../controls/CollectionPage.module.css";
 import type { EarlierState } from "../../generated/EarlierState";
 import { ask, errorText } from "../../ipc";
@@ -89,6 +91,7 @@ type Props = {
 };
 
 export function EarlierStates({ active, file, onRestored }: Props) {
+  const onDisk = use(Answered)("PickPgnPath");
   const [listing, setListing] = useState<
     { states: EarlierState[] } | { error: string } | null
   >(null);
@@ -192,7 +195,7 @@ export function EarlierStates({ active, file, onRestored }: Props) {
           onCancel={() => setAction(null)}
           onConfirm={() => void restore(action.number, action.stamp)}
         >
-          <p className={pathText}>{file.path}</p>
+          {onDisk && <p className={pathText}>{file.path}</p>}
           <p>The current contents will be kept as an earlier state.</p>
         </FileConfirmation>
       )}

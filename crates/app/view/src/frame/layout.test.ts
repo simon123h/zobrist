@@ -6,6 +6,7 @@ test("the board gets every component face from the same list as the tiles", () =
     ["Databases", "Database"],
     ["Notation", "Notation"],
     ["Engines", "Engine"],
+    ["Evaluation graph", "Evaluation graph"],
     ["Comments", "Comments"],
     ["Endgame tablebase", "Endgame tablebase"],
   ]);
@@ -17,6 +18,7 @@ test("each face has a distinct tile kind alongside the board", () => {
     "Database",
     "Notation",
     "Engine",
+    "Evaluation graph",
     "Comments",
     "Endgame tablebase",
   ]);

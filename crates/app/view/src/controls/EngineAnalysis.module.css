@@ -1,0 +1,237 @@
+.panel {
+  --accent: var(--analysis-accent, #246854);
+  flex: none;
+  padding: var(--annotation-panel-padding);
+  border-top: 1px solid var(--notation-area-line-color);
+}
+
+.panel header {
+  display: flex;
+  align-items: center;
+  column-gap: var(--position-button-gap);
+  white-space: nowrap;
+}
+
+.panel h2,
+.panel header small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: var(--top-bar-name-weight);
+}
+
+.panel header small {
+  flex: 0 9999 auto;
+  font-size: var(--analysis-subtitle-size);
+  color: var(--file-line-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel header mark {
+  flex: none;
+  padding: 0 var(--position-button-gap);
+  border-radius: var(--symbol-button-corner-radius);
+  font-size: var(--analysis-subtitle-size);
+  color: var(--accent);
+  background: var(--analysis-tint);
+}
+
+.lineControls {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: var(--file-line-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel header button {
+  flex: none;
+  width: var(--move-line-height);
+  height: var(--move-line-height);
+}
+
+.lineControls button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--analysis-tint);
+}
+
+.panel header button:enabled:hover,
+.panel li button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--top-bar-background-color);
+}
+
+.panel header > button {
+  color: var(--accent);
+}
+
+.panel header > button svg {
+  width: var(--game-data-name-size);
+  height: var(--game-data-name-size);
+  fill: currentColor;
+}
+
+.lineControls button[aria-pressed="true"] svg {
+  fill: currentColor;
+}
+
+.panel ol {
+  list-style: none;
+}
+
+.panel ol,
+.panel p {
+  margin: var(--annotation-panel-gap) 0 0;
+  padding: 0;
+}
+
+.panel li {
+  line-height: var(--move-line-height);
+}
+
+.panel li + li {
+  border-top: 1px solid var(--list-line-color);
+}
+
+.panel li button {
+  display: flex;
+  align-items: center;
+  gap: var(--position-button-gap);
+  white-space: nowrap;
+}
+
+.panel li button {
+  width: 100%;
+  min-height: var(--move-line-height);
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.panel strong ~ span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The move that the board shows. */
+.panel li [data-shown] {
+  border-radius: var(--symbol-button-corner-radius);
+  color: var(--accent);
+  background: var(--analysis-tint);
+}
+
+/* The web client has no menu that shows a whole line, so there a long line wraps. */
+.panel li:not(:has(> button)) {
+  display: flex;
+  gap: var(--position-button-gap);
+}
+
+.panel ol {
+  max-height: 25vh;
+  overflow-y: auto;
+}
+
+.panel strong {
+  flex: none;
+  min-width: var(--list-number-width);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--symbol-button-weight);
+}
+
+.panel li:first-child strong {
+  color: var(--accent);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.panel p {
+  color: var(--file-line-color);
+}
+
+.panel [role="alert"] {
+  color: var(--refusal-color);
+}
+
+.setup {
+  margin: var(--tile-content-margin) var(--tile-text-margin);
+  overflow: auto;
+}
+
+.feedback {
+  display: block;
+  color: var(--file-line-color);
+  font-size: var(--refused-save-size);
+  line-height: var(--tile-message-line-height);
+}
+
+.panel > .feedback {
+  margin: var(--tile-head-padding) var(--tile-text-margin) 0;
+}
+
+.stored {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--position-button-gap);
+  color: var(--file-line-color);
+  font-size: var(--analysis-subtitle-size);
+  font-variant-numeric: tabular-nums;
+}
+
+/* In a tile the header is the head of the tile, and the lines take the rest and scroll. */
+@container tile (min-width: 0) {
+  .panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+    border-top: none;
+  }
+
+  .panel header {
+    flex: none;
+    padding: var(--tile-control-gap) var(--tile-corner-room);
+    border-bottom: 1px solid var(--notation-tools-line-color);
+  }
+
+  .panel ol,
+  .panel > p {
+    min-height: 0;
+    margin: var(--tile-content-margin) 0 var(--tile-scroll-end);
+    padding: 0 var(--tile-content-margin) 0 var(--tile-text-margin);
+    overflow-y: auto;
+  }
+
+  .panel ol {
+    flex: 1;
+    max-height: none;
+    margin-top: 0;
+  }
+}
+
+/* The measurements need a row of their own beside a long name and the controls. */
+@container tile (max-width: 350px) {
+  .panel header {
+    flex-wrap: wrap;
+  }
+
+  .panel h2 {
+    flex: 1;
+  }
+
+  .panel header small {
+    order: 1;
+    flex: 0 0 100%;
+    padding-left: calc(var(--move-line-height) + var(--position-button-gap));
+  }
+}

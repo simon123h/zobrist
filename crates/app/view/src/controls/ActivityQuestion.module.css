@@ -1,0 +1,48 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(var(--dialog-width), 94vw);
+  max-height: 90vh;
+  padding: var(--game-data-padding);
+  overflow: auto;
+}
+
+.dialog h2 {
+  margin: 0;
+  font-size: var(--collection-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+/* The heading takes the first focus only as a starting point for Tab and screen readers. */
+.dialog h2:focus {
+  outline: none;
+}
+
+.dialog p {
+  margin: var(--list-gap-above) 0;
+  line-height: 1.5;
+}
+
+.dialog [role="alert"] {
+  color: var(--refusal-color);
+}
+
+.answers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--game-data-gap);
+}
+
+.answers button {
+  min-height: 36px;
+  justify-content: center;
+}
+
+.answers button:focus-visible {
+  outline: 2px solid var(--analysis-accent);
+  outline-offset: 2px;
+}
+
+.answers button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

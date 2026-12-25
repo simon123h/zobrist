@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@wdio/globals";
 import { cleanupWdioSession, startWdioSession } from "@wdio/tauri-service";
+import { accountServer, browserAddress, sessionToken } from "./account-server";
 import { expectMove, play, showBoardTile } from "./board";
-import { freePort, withDesktopApp } from "./desktop-session";
+import { freePort, makeProfile, withDesktopApp } from "./desktop-session";
 import { expectText } from "./expect-text";
 import { nativeKey } from "./native-key";
 import { nativeClick, resizeUnderPointer } from "./native-pointer";
@@ -48,15 +49,18 @@ const accountCollections = [
 function syntheticCloud(
   collections: readonly object[] = accountCollections,
   granted: Promise<void> = Promise.resolve(),
+  account?: ReturnType<typeof accountServer>,
 ) {
   const positions: string[] = [];
   const fetched: string[] = [];
   const revoked = new Set<string>();
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
+    if (await account?.handle(request, response)) return;
+    const allowed = account ? account.isOpen() && sessionToken : code;
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const [, searched] =
       /^\/api\/collections\/(\w+)\/position$/.exec(url.pathname) ?? [];
-    if (request.headers.authorization !== `Bearer ${code}`)
+    if (request.headers.authorization !== `Bearer ${allowed}`)
       response.writeHead(401).end();
     else if (url.pathname === "/api/me")
       void granted.then(() =>
@@ -141,6 +145,7 @@ async function withCloudApp(
     { mode: 0o755 },
   );
   const data = join(work, "data");
+  makeProfile(data);
   const session = await startWdioSession(
     {
       browserName: "tauri",
@@ -315,14 +320,18 @@ describe("the Cloud panel of a board", () => {
       await app.setWindowSize(1280, 800);
       await expect(panel(app).$(named("Alpha Games"))).toBeEnabled();
       await expect(panel(app).$(named("Gamma Games (Planned)"))).toBeDisabled();
+      const opened = (count: number) =>
+        app.waitUntil(
+          () =>
+            readFileSync(join(work, "browser-addresses"), "utf8").split("\n")
+              .length ===
+            count + 1,
+        );
       await panel(app).$("a=Lumbra’s Gigabase").click();
+      // Rust answers requests side by side, so a second link could overtake this one.
+      await opened(1);
       await panel(app).$("a=CC BY-NC 4.0").click();
-      await app.waitUntil(
-        () =>
-          readFileSync(join(work, "browser-addresses"), "utf8")
-            .trim()
-            .split("\n").length === 2,
-      );
+      await opened(2);
       expect(readFileSync(join(work, "browser-addresses"), "utf8")).toBe(
         "https://lumbrasgigabase.com/\nhttps://creativecommons.org/licenses/by-nc/4.0/\n",
       );
@@ -468,7 +477,8 @@ describe("the Cloud panel of a board", () => {
         expect(
           await app.execute(
             `const { left, right } = arguments[0].getBoundingClientRect();
-             return left >= 0 && right <= innerWidth;`,
+             const page = arguments[0].closest("main").getBoundingClientRect();
+             return left >= page.left && right <= page.right;`,
             await cloudMenu(app).getElement(),
           ),
         ).toBe(true);
@@ -589,7 +599,7 @@ describe("the Cloud panel of a board", () => {
       const lichess = app.$(
         'main:not([hidden]) section[aria-label="Lichess Masters"]',
       );
-      await expect(lichess).toHaveText(/Connect Lichess in User/);
+      await expect(lichess).toHaveText(/Sign in with Lichess/);
       await expect(cloudButton(app)).toHaveAttribute(
         "title",
         "Search this position in Zobrist Complete",
@@ -658,6 +668,76 @@ describe("the Cloud panel of a board", () => {
       await expect(panel(app)).not.toExist();
       await cloud.expectPositions(app, []);
     });
+  }).timeout(60000);
+
+  it("opens the Cloud databases with a sign-in, also after a restart, until the player signs out", async () => {
+    let origin = "";
+    const account = accountServer(() => origin);
+    const cloud = syntheticCloud(
+      accountCollections,
+      Promise.resolve(),
+      account,
+    );
+    cloud.server.listen(0, "127.0.0.1");
+    await once(cloud.server, "listening");
+    const address = cloud.server.address();
+    if (!address || typeof address === "string")
+      throw Error("Missing test port");
+    origin = `http://127.0.0.1:${address.port}`;
+    const visit = (check: (app: WebdriverIO.Browser) => Promise<void>) =>
+      withDesktopApp(join(work, "data"), check, {
+        ZOBRIST_TEST_ACCOUNT_PORT: String(address.port),
+        ZOBRIST_TEST_BROWSER_DIR: work,
+      });
+    const invitation = (app: WebdriverIO.Browser) =>
+      panel(app).$('[role="status"] span');
+    const complete = (app: WebdriverIO.Browser) =>
+      expect(panel(app).$('button[aria-label="Play Nf3"]')).toBeDisplayed();
+    try {
+      await visit(async (app) => {
+        await app.setWindowSize(1280, 800);
+        await app.$("header").$("aria/New board").click();
+        await cloudButton(app).click();
+        await expect(invitation(app)).toHaveText(
+          "Sign in to Zobrist to use the Cloud databases.",
+        );
+        await nativeClick(app, panel(app).$("button=Sign in"));
+        const { searchParams } = await browserAddress(app, work, () =>
+          app.$("button=Sign in with Google").click(),
+        );
+        account.expectChallenge(searchParams.get("code_challenge") ?? "");
+        // The tile notices the end of the sign-in although User is not shown.
+        await app.$("header [data-board-tab]").click();
+        await expect(panel(app).$("button=Sign in")).toBeDisplayed();
+        await fetch(
+          `${searchParams.get("redirect_uri")}?state=${searchParams.get("state")}&code=fixture`,
+        );
+        await complete(app);
+        await cloud.expectPositions(app, [`archive ${start}`]);
+      });
+      await visit(async (app) => {
+        await app.setWindowSize(1280, 800);
+        await app.$("header").$("aria/New board").click();
+        await cloudButton(app).click();
+        await complete(app);
+        await app.$("nav").$("aria/User").click();
+        await expect(
+          app.$('section[aria-labelledby="zobrist-account"] [role="status"]'),
+        ).toHaveText("Signed in as Alice");
+        await browserAddress(app, work, () => app.$("button=Sign out").click());
+        expect(account.isOpen()).toBe(false);
+        await app.$('header [data-board-tab][aria-selected="false"]').click();
+        await cloudOptions(app).click();
+        await expect(
+          cloudMenu(app).$(
+            "button=Sign in to Zobrist to use the Cloud databases.",
+          ),
+        ).toBeDisabled();
+      });
+    } finally {
+      cloud.server.close();
+      cloud.server.closeAllConnections();
+    }
   }).timeout(60000);
 
   it("explains missing access and leaves the comparison usable", async () => {

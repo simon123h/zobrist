@@ -3,4 +3,4 @@
 /**
  * Only a project and a compatible build can be requested by the view.
  */
-export type EngineVariant = "Universal" | "Dnnl" | "Cuda12" | "Cpu";
+export type EngineVariant = "Universal" | "Dnnl" | "Cuda12" | "Cpu" | "Metal";

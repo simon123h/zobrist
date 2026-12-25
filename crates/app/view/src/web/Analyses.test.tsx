@@ -1,6 +1,8 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { BoardSettingsForm } from "../board/BoardSettings";
 import { CloudButton } from "../controls/CloudCatalog";
+import { ThemeSettings } from "../frame/Theme";
 import { Analyses, type Editor } from "./Analyses";
 import {
   type Analysis,
@@ -16,6 +18,7 @@ const hooks = vi.hoisted(() => ({
   next: 0,
   due: [] as (() => void)[],
   changed: false,
+  record: vi.fn(),
 }));
 vi.mock("react", async (original) => {
   function cell(first: () => unknown) {
@@ -26,6 +29,7 @@ vi.mock("react", async (original) => {
   }
   return {
     ...(await original<typeof import("react")>()),
+    use: () => hooks.record,
     useCallback: (run: unknown) => run,
     useMemo: (make: () => unknown) => make(),
     useRef: (current: unknown) => cell(() => ({ current })).value,
@@ -63,10 +67,12 @@ vi.mock("react", async (original) => {
 
 type Part = ReactElement<{
   children?: ReactNode;
+  className?: string;
   hidden?: boolean;
   name?: string;
   label?: string;
   title?: string;
+  href?: string;
   value?: string;
   checked?: boolean;
   disabled?: boolean;
@@ -76,11 +82,16 @@ type Part = ReactElement<{
   onClick?: (event: object) => void;
   onChange?: (event: object) => void;
   onKeyDown?: (event: object) => void;
+  onBlur?: (event: object) => void;
+  onSubmit?: (event: object) => void;
   run?: () => void;
   entries?: { name?: string; run?: () => void }[];
   picture?: { place: number[] };
+  edit?: (intent: object) => void;
   focused?: boolean;
+  onSave?: () => void;
   panel?: { content: ReactNode };
+  controls?: Record<string, ReactNode>;
   active?: boolean;
   split?: Parameters<typeof CloudButton>[0]["split"];
   "aria-label"?: string;
@@ -105,8 +116,8 @@ const editAnalysis = vi.fn(async (pgn: string, place: number[]) => ({
   pgn,
   picture: { place, fen: "after the move", comment: "" },
 }));
-const api = { analyses, analysis, editAnalysis } as unknown as Client;
-const setTheme = vi.fn();
+const save = vi.fn<() => Promise<Analysis>>();
+const api = { analyses, analysis, editAnalysis, save } as unknown as Client;
 const confirm = vi.fn<() => boolean>();
 const onPending = () => {};
 const keys = new Set<(event: object) => void>();
@@ -116,6 +127,7 @@ let page: ReactNode;
 let editor: Editor | undefined;
 let focus: string | undefined;
 let collections: User["collections"];
+let privacy: ReactNode;
 /** What the Cloud panel was given last, or nothing while the page has no panel. */
 let panel: CloudPanel | undefined;
 
@@ -160,8 +172,9 @@ function draw() {
         return view.shown ? "Cloud listens" : "Cloud rests";
       },
       account: <button type="submit">Sign out</button>,
-      theme: "System",
-      setTheme,
+      feedback: null,
+      administration: "Accounts",
+      privacy,
     });
     for (const { props } of parts(page)) {
       const { ref, children } = props;
@@ -174,6 +187,7 @@ function draw() {
           },
           select: () => {},
         }),
+        requestSubmit: () => {},
       };
     }
     for (const run of hooks.due.splice(0)) run();
@@ -261,9 +275,10 @@ function pressKey(key: string) {
   return event;
 }
 
-function openWindow(innerWidth: number) {
+function openWindow(innerWidth: number, innerHeight = 800) {
   vi.stubGlobal("window", {
     innerWidth,
+    innerHeight,
     confirm,
     addEventListener: (_: string, hear: (event: object) => void) =>
       keys.add(hear),
@@ -278,6 +293,8 @@ function openWindow(innerWidth: number) {
 }
 
 beforeEach(() => {
+  hooks.record.mockClear();
+  privacy = false;
   hooks.cells.length = 0;
   hooks.due.length = 0;
   keys.clear();
@@ -288,7 +305,6 @@ beforeEach(() => {
   analyses.mockReset().mockResolvedValue({ items: [saved] });
   analysis.mockReset().mockResolvedValue(saved);
   editAnalysis.mockClear();
-  setTheme.mockClear();
   confirm.mockReset().mockReturnValue(true);
   openWindow(1280);
   vi.stubGlobal("document", {
@@ -324,6 +340,59 @@ test("My analyses refreshes its list and opens a saved analysis on the board", a
   expect(headings()).toEqual([]);
   expect(editor).toEqual({ current: saved, title: "Cup", pgn: saved.pgn });
   expect(workspace()?.focused).toBe(true);
+});
+
+test("the versions of a saved analysis stand beside Save, so the menus keep one row", async () => {
+  editor = { current: saved, title: saved.title, pgn: saved.pgn };
+  await settle();
+  const versions = parts(page)
+    .filter(({ props }) => ["bar", "actions"].includes(props.className ?? ""))
+    .map((part) => [
+      part.props.className,
+      parts(part)
+        .filter(({ type }) => type === "option")
+        .map(text),
+    ]);
+  expect(versions).toEqual([
+    ["bar", []],
+    ["actions", ["v2", "v1"]],
+  ]);
+});
+
+test("a refused save says so between the title and the board", async () => {
+  editor = { title: "Mine", pgn: "1. d4 *" };
+  save.mockRejectedValue(
+    new ApiError(413, "Your storage is full. This version was not saved."),
+  );
+  await settle();
+  const form = parts(page).find(({ props }) => props.onSubmit);
+  form?.props.onSubmit?.({ preventDefault: () => {} });
+  await settle();
+  const order = parts(page).flatMap((part) => {
+    if (part.props.onSubmit) return ["title"];
+    if (part.props.role === "alert") return [text(part)];
+    return part.props.picture ? ["board"] : [];
+  });
+  expect(order).toEqual([
+    "title",
+    "Your storage is full. This version was not saved.",
+    "board",
+  ]);
+});
+
+test("a refused comment says how to reach its field while Cloud covers it", async () => {
+  editor = { title: "Mine", pgn: "1. d4 *", pendingComment: "Try }" };
+  await settle();
+  editAnalysis.mockRejectedValueOnce(new ApiError(422, "Remove the }."));
+  workspace()?.edit?.({ type: "SetComment", text: "Try }" });
+  await settle();
+  expect(alerts()).toEqual(["Remove the }."]);
+  await clickCloud();
+  expect(alerts()).toEqual([
+    "Remove the }. Close Cloud to change your comment.",
+  ]);
+  await clickCloud();
+  expect(alerts()).toEqual(["Remove the }."]);
 });
 
 test("a saved analysis that cannot open says so in the list and leaves the draft alone", async () => {
@@ -522,22 +591,84 @@ test("a search result replaces a changed draft only after the player agrees", as
   expect(workspace()?.focused).toBe(true);
 });
 
-test("User holds the account controls and Settings switches the theme", async () => {
+test("User holds the account controls and Settings the themes of the desktop app", async () => {
   await settle();
+  await press("View");
+  const view = parts(page).find(({ props }) => props.entries);
+  expect(view?.props.entries?.map(({ name }) => name)).toEqual([
+    "My analyses",
+    "Refresh analyses",
+    "Cloud",
+  ]);
   const signOut = () =>
     parts(page).filter((part) => nameOf(part) === "Sign out");
   expect(signOut()).toHaveLength(0);
   await press("User");
   expect(signOut()).not.toHaveLength(0);
   await press("Settings");
-  const choices = parts(page).filter(({ type }) => type === "input");
-  expect(choices.map(({ props }) => [props.value, props.checked])).toEqual([
-    ["System", true],
-    ["Light", false],
-    ["Dark", false],
+  const controls =
+    parts(page).find(({ props }) => props.controls)?.props.controls ?? {};
+  expect(Object.keys(controls)).toEqual(["Board appearance", "Theme"]);
+  const board = parts(controls["Board appearance"]);
+  expect(board).toContainEqual(<BoardSettingsForm moveHints={false} />);
+  expect(controls["Theme"]).toEqual(<ThemeSettings />);
+  const licenses = board.filter(({ type }) => type === "a");
+  expect(licenses.map(({ props }) => [props.children, props.href])).toEqual([
+    ["Cburnett", "/pieces/cburnett/LICENSE.txt"],
+    ["Merida", "/pieces/merida/LICENSE.txt"],
+    ["MPChess", "/pieces/mpchess/LICENSE.txt"],
+    ["Chessnut", "/pieces/chessnut/LICENSE.txt"],
+    ["Studio", "/pieces/studio/LICENSE.txt"],
+    ["Firi", "/pieces/firi/LICENSE.txt"],
   ]);
-  choices[2]?.props.onChange?.({});
-  expect(setTheme.mock.calls).toEqual([["Dark"]]);
+});
+
+test("Settings offers Privacy only beside a server with a log", async () => {
+  privacy = "Switches";
+  await settle();
+  await press("Settings");
+  const controls = parts(page).find(({ props }) => props.controls)?.props
+    .controls;
+  expect(Object.entries(controls ?? {}).at(-1)).toEqual([
+    "Privacy",
+    "Switches",
+  ]);
+});
+
+test("the log hears of pages, buttons and searches, but not of Feedback or Administration", async () => {
+  const heard = () => hooks.record.mock.calls.splice(0).map(([event]) => event);
+  await settle();
+  for (const name of ["User", "Feedback", "Administration", "Settings"])
+    await press(name);
+  await press("Settings");
+  await press("My analyses");
+  expect(heard()).toEqual([
+    { kind: "opened", page: "user" },
+    { kind: "opened", page: "settings" },
+    { kind: "opened", page: "analyses" },
+  ]);
+  await press("Search analyses");
+  for (const [value, found] of [
+    ["cu", true],
+    ["cup of tea", false],
+  ] as const) {
+    await searchFor(value);
+    expect(heard()).toEqual([]);
+    searchField()?.onBlur?.({});
+    searchField()?.onBlur?.({});
+    expect(heard()).toEqual([{ kind: "searched", place: "analyses", found }]);
+  }
+  await press("New analysis");
+  await press("Engine");
+  await clickCloud();
+  await pickCollection("Blitz");
+  await clickCloud();
+  workspace()?.onSave?.();
+  expect(heard()).toEqual([
+    { kind: "clicked", button: "new-analysis" },
+    { kind: "clicked", button: "engine-analysis" },
+    { kind: "opened", page: "cloud" },
+  ]);
 });
 
 test("Databases and the View menu still reach the saved analyses", async () => {
@@ -586,6 +717,68 @@ test("one click on Cloud searches the position in Zobrist Complete and the next 
   await clickCloud();
   expect(cloudButton().active).toBe(false);
   expect(searching()).toBeUndefined();
+});
+
+test("on a phone Engine and Cloud bring the panel they open into view, and closing one scrolls nothing", async () => {
+  openWindow(390);
+  const seen: string[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => run());
+  Object.assign(document, {
+    querySelector: (selector: string) => ({
+      scrollIntoView: () => seen.push(selector),
+    }),
+  });
+  await settle();
+  await press("Engine");
+  expect(seen).toEqual(['[aria-label="Engine analysis"]']);
+  await press("Engine");
+  expect(seen).toHaveLength(1);
+  await clickCloud();
+  expect(seen).toEqual(['[aria-label="Engine analysis"]', ".cloudPane"]);
+  await clickCloud();
+  expect(seen).toHaveLength(2);
+});
+
+test("a phone held sideways brings the engine panel into view although it is wide", async () => {
+  openWindow(844, 390);
+  const seen: string[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => run());
+  Object.assign(document, {
+    querySelector: (selector: string) => ({
+      scrollIntoView: () => seen.push(selector),
+    }),
+  });
+  await settle();
+  await press("Engine");
+  expect(seen).toEqual(['[aria-label="Engine analysis"]']);
+});
+
+test("on a phone a refused comment brings its message into view, and again when it holds back a move", async () => {
+  openWindow(390);
+  const seen: string[] = [];
+  vi.stubGlobal("requestAnimationFrame", (run: () => void) => run());
+  Object.assign(document, {
+    querySelector: (selector: string) => ({
+      scrollIntoView: () => seen.push(selector),
+    }),
+  });
+  editor = { title: "Mine", pgn: "1. d4 *", pendingComment: "Try }" };
+  await settle();
+  editAnalysis.mockRejectedValueOnce(new ApiError(422, "Remove the }."));
+  workspace()?.edit?.({ type: "SetComment", text: "Try }" });
+  await settle();
+  expect(seen).toEqual([".alerts"]);
+  workspace()?.edit?.({ type: "GoTo", place: [] });
+  await settle();
+  expect(seen).toEqual([".alerts", ".alerts"]);
+});
+
+test("in a wide window Engine opens its panel without scrolling", async () => {
+  const frame = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", frame);
+  await settle();
+  await press("Engine");
+  expect(frame).not.toHaveBeenCalled();
 });
 
 test("the arrow lists the grants in server order, sends nothing, and a pick searches and is remembered", async () => {

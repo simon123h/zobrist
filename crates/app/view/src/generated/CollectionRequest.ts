@@ -3,6 +3,7 @@ import type { EngineAction } from "./EngineAction";
 import type { LibraryAction } from "./LibraryAction";
 import type { Paper } from "./Paper";
 import type { PickerChoice } from "./PickerChoice";
+import type { TablebaseFilesAction } from "./TablebaseFilesAction";
 
 /**
  * A request about a desktop collection or its file picker.
@@ -11,7 +12,11 @@ export type CollectionRequest = { "type": "LocalLibrary",
 /**
  * What the player chose in Files or Settings.
  */
-action: LibraryAction, } | { "type": "PickEnginePath" } | { "type": "CheckEngineUpdates" } | { "type": "CancelEngineDownload" } | { "type": "PollEngineDownload" } | { "type": "EngineInventory", 
+action: LibraryAction, } | { "type": "TablebaseFiles", 
+/**
+ * What the player chose in Settings.
+ */
+action: TablebaseFilesAction, } | { "type": "CancelTablebaseDownload" } | { "type": "PollTablebaseDownload" } | { "type": "PickEnginePath" } | { "type": "CheckEngineUpdates" } | { "type": "CancelEngineDownload" } | { "type": "PollEngineDownload" } | { "type": "EngineInventory", 
 /**
  * The requested inventory operation.
  */
@@ -31,7 +36,7 @@ destination: string, } | { "type": "CancelDatabaseImport",
 /**
  * The pending collection's path.
  */
-destination: string, } | { "type": "PollGameAnalysis" } | { "type": "StopGameAnalysis" } | { "type": "PickChessBaseSource" } | { "type": "CancelChessBaseImport", 
+destination: string, } | { "type": "PollGameAnalysis" } | { "type": "StopGameAnalysis" } | { "type": "DiscardAnalysedGames" } | { "type": "PickChessBaseSource" } | { "type": "CancelChessBaseImport", 
 /**
  * Destination of the conversion shown in this dialog.
  */
@@ -43,7 +48,11 @@ backup?: boolean,
 /**
  * The PGN to convert. It names the suggested database and never its folder.
  */
-source?: string, } | { "type": "PrintPages", 
+source?: string, 
+/**
+ * The name to suggest without its ending, unless a source gives one.
+ */
+name?: string, } | { "type": "PrintPages", 
 /**
  * The paper that the pages were laid out for.
  */

@@ -6,7 +6,7 @@ export type Recording = { active: boolean; steps: readonly Step[] };
 
 export const noSteps: Recording = { active: false, steps: [] };
 
-/** The window has one recording, which all its Assistant tabs share. */
+/** The window has one recording, which all its Feedback tabs share. */
 export const FeedbackSteps = createContext<{
   recording: Recording;
   setRecording: Dispatch<SetStateAction<Recording>>;

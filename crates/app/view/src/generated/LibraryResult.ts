@@ -20,7 +20,11 @@ custom: boolean,
 /**
  * The chosen folder could not be used.
  */
-warning: string | null, } | { "type": "Sources", 
+warning: string | null, 
+/**
+ * Where the app keeps its own data, even when the library is unavailable.
+ */
+data: string, } | { "type": "Sources", 
 /**
  * Counts are absent when the corresponding list is unreadable.
  */

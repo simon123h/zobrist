@@ -1,6 +1,6 @@
 import { ChevronDown, RotateCcw, Settings, X } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
-import { isSaveKey } from "../../component";
+import { use, useId, useLayoutEffect, useRef, useState } from "react";
+import { Answered, isSaveKey } from "../../component";
 import type { EngineOption } from "../../generated/EngineOption";
 import styles from "./EngineSettings.module.css";
 
@@ -21,16 +21,17 @@ const {
 
 const number = new Intl.NumberFormat("en-US");
 
-// Threads move one by one up to the processors of this computer. Memory moves
-// through the powers of two that the engine accepts, so its position is an index.
-// It stops at 1024 MB because some engines advertise far more than a desktop has.
-// The number field always uses the full range supplied by the engine.
-export function performanceSlider(option: EngineOption, processors: number) {
-  const { kind, name, value, min, max } = option;
-  if (kind !== "spin" || min === null || max === null) return null;
+// Threads move one by one. Memory moves through the powers of two that the engine
+// accepts, so its position is an index. Both stop at what this computer carries well,
+// because some engines advertise far more than a desktop has. The number field always
+// uses the full range supplied by the engine.
+export function performanceSlider(option: EngineOption) {
+  const { kind, name, value, min, max, comfortable } = option;
+  if (kind !== "spin" || min === null || max === null || comfortable === null)
+    return null;
   const key = name.toLowerCase();
   if (key === "threads") {
-    const limit = Math.min(max, processors);
+    const limit = Math.min(max, comfortable);
     if (limit <= min) return null;
     return {
       min,
@@ -43,7 +44,7 @@ export function performanceSlider(option: EngineOption, processors: number) {
   }
   if (key !== "hash") return null;
   const sizes: number[] = [];
-  for (let size = 1; size <= Math.min(max, 1024); size *= 2)
+  for (let size = 1; size <= Math.min(max, comfortable); size *= 2)
     if (size >= min) sizes.push(size);
   const limit = sizes.at(-1);
   if (limit === undefined || sizes.length === 1) return null;
@@ -106,6 +107,8 @@ export function EngineSettings({
 }: Props) {
   const title = useId();
   const engine = useId();
+  // The web app brings one engine with it, whose license every visitor has to find.
+  const builtIn = !use(Answered)("PickEnginePath");
   const modal = useRef<HTMLDialogElement>(null);
   const start = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
@@ -183,6 +186,19 @@ export function EngineSettings({
             <p id={engine} title={path}>
               {name}
             </p>
+            {builtIn && (
+              <p>
+                It runs on your device. Its{" "}
+                <a
+                  href="/assets/stockfish-license.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  license and source
+                </a>{" "}
+                are open.
+              </p>
+            )}
           </div>
           <button
             type="button"
@@ -297,7 +313,7 @@ function OptionField({
   const { name, kind, value, initial, min, max, choices } = option;
   const memory = performance && name.toLowerCase() === "hash";
   const label = memory ? "Memory (Hash, MB)" : name;
-  const range = performanceSlider(option, navigator.hardwareConcurrency);
+  const range = performanceSlider(option);
   const control = { id, "aria-describedby": description };
   return (
     <div className={performance ? `${row} ${primary}` : row}>

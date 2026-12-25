@@ -23,7 +23,7 @@ use super::file_collection::{
     history_at, list_recovery, lock_collection, publish_collection, read_list,
 };
 use super::local_library::{LibraryResult, plain};
-use super::workos::{ZobristAccount, ZobristAction};
+use super::workos::{StoredSession, ZobristAccount, ZobristAction};
 use super::{ExplorerQuery, Response, RunningWrite, SharedGames, explorer::ExplorerTarget};
 
 /// Actions on this device's link to Lichess.
@@ -147,6 +147,8 @@ pub enum AccountRequest {
 #[serde(rename_all = "camelCase")]
 struct Accounts {
     lichess: Option<StoredGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    zobrist: Option<StoredSession>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -288,9 +290,10 @@ impl AccountRequest {
                 let account = window.state::<ZobristAccount>();
                 let window = window.clone();
                 let row = account.apply(action, open_browser, move || {
+                    #[cfg(desktop)]
                     drop(window.unminimize());
                     drop(window.set_focus());
-                })?;
+                });
                 Ok(Response::ZobristAccount { row })
             }
             Self::LichessAccount { action } => {
@@ -448,13 +451,14 @@ impl AccountConnection {
                 &target,
                 &Accounts {
                     lichess: Some(grant),
+                    zobrist: None,
                 },
             )?;
         } else {
             record.insert("lichess".to_owned(), serde_json::to_value(grant)?);
             publish_collection(&target, &record)?;
         }
-        Ok(LibraryResult::Message { text: "Connection imported. Open User to check it. Disconnecting also revokes access for the original grant.".to_owned() })
+        Ok(LibraryResult::Message { text: "Connection imported. Open User to check it. Disconnecting here also disconnects the other profile.".to_owned() })
     }
 
     fn apply(
@@ -566,11 +570,37 @@ pub(super) fn explorer_token(directory: &Path) -> io::Result<Option<String>> {
         .map(|account| account.token))
 }
 
+pub(super) fn stored_session(directory: &Path) -> io::Result<Option<StoredSession>> {
+    Ok(read(&directory.join("accounts.json"))?.zobrist)
+}
+
+pub(super) fn store_session(directory: &Path, session: Option<StoredSession>) -> io::Result<()> {
+    update(directory, |accounts| accounts.zobrist = session)
+}
+
+/// What the Assistant learns about the connected chess sites.
+#[derive(Serialize)]
+pub(super) struct SitesSetup {
+    lichess: bool,
+    chess_com: bool,
+}
+
+pub(super) fn sites_setup(directory: &Path) -> io::Result<SitesSetup> {
+    Ok(SitesSetup {
+        lichess: read(&directory.join("accounts.json"))?.lichess.is_some(),
+        chess_com: chess_com::saved(directory)?.is_some(),
+    })
+}
+
 fn save(directory: &Path, lichess: Option<StoredGrant>) -> io::Result<()> {
+    update(directory, |accounts| accounts.lichess = lichess)
+}
+
+fn update(directory: &Path, change: impl FnOnce(&mut Accounts)) -> io::Result<()> {
     let _lock = lock_collection(directory, "accounts.lock")?;
     let path = directory.join("accounts.json");
     let mut accounts = read(&path)?;
-    accounts.lichess = lichess;
+    change(&mut accounts);
     publish_collection(&path, &accounts)
 }
 

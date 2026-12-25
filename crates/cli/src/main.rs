@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Seek, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::atomic::AtomicBool;
@@ -15,7 +16,7 @@ use zobrist_core::pgn::{self, Entry};
 use zobrist_engine::GameAnalyser;
 use zobrist_store::{
     Database, DatabaseWriter, GameColumn, GameQuery, ImportError, Novelty, OpenError, PendingWrite,
-    PgnGameRow, PgnReport, add_pgn_games, build_reference, import_pgn, problem_line,
+    PgnGameRow, PgnReport, add_pgn_games, build_reference, import_pgn, pgn_year, problem_line,
     read_pgn_entries, replace_pgn_game, upgrade_database,
 };
 
@@ -96,7 +97,7 @@ enum PgnCommand {
 
 #[derive(Subcommand)]
 enum DatabaseCommand {
-    /// Print how many games a database holds.
+    /// Print how many games a database holds, and check the games and the index.
     Info {
         /// The database file to inspect.
         database: PathBuf,
@@ -105,7 +106,8 @@ enum DatabaseCommand {
     List {
         /// The database file to search.
         database: PathBuf,
-        /// Part of either player's name. Capitals and accents make no difference.
+        /// Part of either player's name. Capitals, accents, commas and the order of the words make
+        /// no difference.
         #[arg(long)]
         player: Option<String>,
         /// Part of the event name. Capitals and accents make no difference.
@@ -262,12 +264,16 @@ fn main() -> ExitCode {
                 page,
             } => {
                 let query = GameQuery {
-                    player,
-                    event,
-                    year,
-                    result,
+                    players: player.into_iter().collect(),
+                    events: event.into_iter().collect(),
+                    // Other texts than a year match no game.
+                    years: year.map(|year| {
+                        pgn_year(&year).map_or(RangeInclusive::new(1, 0), |year| year..=year)
+                    }),
+                    results: result.into_iter().collect(),
                     sort,
                     descending,
+                    ..GameQuery::default()
                 };
                 exit_code(&database, list_database(&database, &query, page))
             }
@@ -663,7 +669,12 @@ fn info(path: &Path) -> Result<usize, Failure> {
     let database = Database::open(path).map_err(cannot_read)?;
     database.verify().map_err(cannot_read)?;
     writeln!(io::stdout().lock(), "games: {}", database.game_count())?;
-    Ok(0)
+    match database.verify_index() {
+        Err(OpenError::Damaged) => Err(Failure::Read(io::Error::other(
+            "the position index is damaged. The games are intact, but lists and searches are slow",
+        ))),
+        checked => checked.map(|()| 0).map_err(cannot_read),
+    }
 }
 
 fn upgrade(path: &Path) -> Result<usize, Failure> {
@@ -764,8 +775,8 @@ fn analyse(
     // Refuses an existing target now and not after hours of analysis.
     let mut writer = DatabaseWriter::create(destination).map_err(cannot_create)?;
     let cannot_analyse = |error| Failure::Analyse(program.to_owned(), error);
-    let mut engine =
-        GameAnalyser::start(program, &BTreeMap::new(), thinking_time).map_err(cannot_analyse)?;
+    let mut engine = GameAnalyser::start(program, BTreeMap::new(), None, thinking_time)
+        .map_err(cannot_analyse)?;
     let never = AtomicBool::new(false);
     for number in numbers {
         let game = database

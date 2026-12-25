@@ -72,6 +72,15 @@ pub fn download_study(id: &str, token: &str) -> io::Result<Vec<u8>> {
     .map_err(study_error)
 }
 
+/// The study that a chapter comes from, read from the address in its `ChapterURL` tag.
+#[must_use]
+pub fn chapter_study(url: &str) -> Option<&str> {
+    let (id, _chapter) = url
+        .strip_prefix("https://lichess.org/study/")?
+        .split_once('/')?;
+    valid_id(id).then_some(id)
+}
+
 fn study_error(error: FetchError) -> io::Error {
     io::Error::other(match error {
         FetchError::Unauthorized => RECONNECT_STUDIES,
@@ -89,6 +98,22 @@ fn study_error(error: FetchError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chapter_address_names_its_study() {
+        assert_eq!(
+            chapter_study("https://lichess.org/study/a12Cd3E4/9zYxWvU8"),
+            Some("a12Cd3E4")
+        );
+        for other in [
+            "https://lichess.org/a12Cd3E4",
+            "https://lichess.org/study/a12Cd3E4",
+            "https://lichess.org/study/by/9zYxWvU8",
+            "https://example.org/study/a12Cd3E4/9zYxWvU8",
+        ] {
+            assert_eq!(chapter_study(other), None);
+        }
+    }
 
     #[test]
     fn reads_complete_study_lists_and_rejects_malformed_records() -> io::Result<()> {

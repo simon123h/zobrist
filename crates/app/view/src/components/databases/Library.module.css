@@ -2,6 +2,33 @@
 .groups {
   display: contents;
 }
+.overview {
+  display: block;
+  margin-bottom: 9px;
+  font-size: 12.5px;
+}
+.columns {
+  display: block;
+  columns: 2;
+  column-gap: 22px;
+}
+@container page (width < 576px) {
+  .columns {
+    columns: 1;
+  }
+}
+.heading {
+  display: flex;
+  align-items: center;
+  gap: var(--tab-strip-gap);
+  margin-bottom: var(--files-toolbar-gap);
+}
+.heading h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--collection-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
 .groups li,
 .groups li button,
 .choices label {
@@ -23,39 +50,6 @@
   min-width: 0;
   color: inherit;
   font: inherit;
-}
-.groups section > div:has(> .studyTools) {
-  flex-wrap: wrap;
-  row-gap: var(--files-toolbar-gap);
-}
-.groups section > div:has(> .studyTools) > h2 {
-  flex: 1 1 auto;
-}
-.studyTools {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: var(--files-toolbar-gap);
-  min-width: 0;
-  max-width: 100%;
-}
-.studySearch {
-  flex: 1 1 12em;
-  min-width: 6em;
-  height: var(--field-height);
-  padding: var(--field-padding);
-  border: 1px solid var(--field-line-color);
-  border-radius: var(--field-corner-radius);
-  background: var(--top-bar-background-color);
-  color: inherit;
-  font: inherit;
-}
-.studySearch::placeholder {
-  color: var(--file-line-color);
-}
-.studySearch:focus-visible {
-  outline: 1px solid var(--analysis-accent);
-  outline-offset: -1px;
 }
 .groups li svg {
   flex: none;
@@ -119,6 +113,9 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.open data {
+  white-space: nowrap;
+}
 .groups li:is(:hover, :focus-within, :has([aria-expanded="true"])) {
   background: var(--analysis-tint);
 }
@@ -135,6 +132,11 @@
 }
 .groups [aria-pressed="true"] svg {
   fill: currentColor;
+}
+.open > small {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 .choices {
   max-height: 40vh;
@@ -169,4 +171,53 @@
 .name {
   width: 100%;
   margin-top: var(--list-gap-above);
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+  margin-bottom: 13px;
+}
+.tiles section,
+.tiles ul {
+  display: contents;
+}
+.tiles li {
+  position: relative;
+  border: 1px solid var(--list-line-color);
+  border-radius: 10px;
+  background: var(--top-bar-background-color);
+}
+.tiles li .open {
+  display: grid;
+  flex: 1 1 100%;
+  align-self: stretch;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: start;
+  gap: 2px 12px;
+  min-height: 64px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: var(--text-size);
+  font-weight: var(--top-bar-name-weight);
+}
+.tiles .open svg {
+  grid-row: span 2;
+  width: 22px;
+  height: 22px;
+}
+/* The star and the menu stand beside the name. */
+.tiles .open > span {
+  padding-right: 52px;
+}
+.tiles .open > small {
+  margin-left: 0;
+}
+.tiles li > button:not(.open) {
+  position: absolute;
+  top: 8px;
+  right: 34px;
+}
+.tiles li > button[aria-haspopup] {
+  right: 6px;
 }

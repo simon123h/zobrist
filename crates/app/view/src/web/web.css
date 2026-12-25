@@ -8,48 +8,47 @@
   --muted: var(--analysis-muted);
   --accent: var(--analysis-accent);
   --rule: 1px solid var(--analysis-line);
-  --icon-button-height: 32px;
   scrollbar-color: var(--tile-scrollbar-color) transparent;
 }
 
-/* The workspace takes the desktop Light theme from data-theme while the system asks for light.
-   Until its header exists, the sign-in page follows the system with these rules of its own. */
-:root:not(:has(.top)) {
+/* The frame of the desktop app keeps the button height, ground and digits that it has in the app. */
+:root:where(:not(:has(.appFrame))) {
+  --icon-button-height: 32px;
+}
+
+:root:not(:has(.top, .appFrame)) {
   --tile-ground-color: var(--top-bar-background-color);
 }
+
+/* Before the script puts the theme on the page, the empty page already follows the system. */
 @media (prefers-color-scheme: light) {
-  :root:not(:has(.top)) {
+  :root:not([data-theme]) {
     color-scheme: light;
-    --text-color: #1b2226;
-    --analysis-muted: #55636b;
-    --analysis-accent: #0b7461;
-    --background-color: #fff;
     --top-bar-background-color: #f6f8f9;
-    --top-bar-line-color: #dde3e6;
-    --field-line-color: #87949b;
-    --current-move-color: #fff;
-    --refusal-color: #b3261e;
   }
 }
 
-body {
+body:not(:has(.appFrame)) {
   background: var(--tile-ground-color);
   font-variant-numeric: tabular-nums;
 }
 
 /* The desktop workspace in .desktop brings its own controls and text, so the element rules of
    this page stop at its edge. */
-:is(h2, p):where(:not(.desktop *), .cloudPane *) {
+:is(h2, p):where(:not(.desktop *), :is(.cloudPane, .desktop .page) *) {
   margin: 0;
 }
-:is(h2, strong):where(:not(.desktop *), .cloudPane *) {
+:is(h2, strong):where(:not(.desktop *), :is(.cloudPane, .desktop .page) *) {
   font-weight: var(--analysis-heading-weight);
 }
-h2:where(:not(.desktop *), .cloudPane *) {
+h2:where(:not(.desktop *), :is(.cloudPane, .desktop .page) *) {
   font-size: var(--analysis-heading-size);
 }
 
-:is(button, input, select, textarea):where(:not(.desktop *), .cloudPane *) {
+:is(button, input, select, textarea):where(
+  :not(.desktop *),
+  :is(.cloudPane, .desktop .page) *
+) {
   color: inherit;
   font: inherit;
   min-width: 0;
@@ -67,18 +66,24 @@ button:disabled,
 select:disabled {
   cursor: default;
 }
-button:enabled:hover:where(:not(.desktop *), .cloudPane *) {
+button:enabled:hover:where(
+  :not(.desktop *),
+  :is(.cloudPane, .desktop .page) *
+) {
   background-color: var(--current-entry-background-color);
 }
 :is(button, select, summary):focus-visible:where(
   :not(.desktop *),
-  .cloudPane *
+  :is(.cloudPane, .desktop .page) *
 ) {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-:is(input, textarea, select):where(:not(.desktop *), .cloudPane *) {
+:is(input, textarea, select):where(
+  :not(.desktop *),
+  :is(.cloudPane, .desktop .page) *
+) {
   border: 1px solid var(--field-line-color);
   border-radius: var(--field-corner-radius);
   background: var(--top-bar-background-color);
@@ -86,17 +91,24 @@ button:enabled:hover:where(:not(.desktop *), .cloudPane *) {
   padding: var(--field-padding);
 }
 
-:is(input, textarea):focus:where(:not(.desktop *), .cloudPane *) {
+:is(input, textarea):focus:where(
+  :not(.desktop *),
+  :is(.cloudPane, .desktop .page) *
+) {
   outline: 1px solid var(--accent);
 }
-:is(input, textarea):where(:not(.desktop *), .cloudPane *) {
+:is(input, textarea):where(
+  :not(.desktop *),
+  :is(.cloudPane, .desktop .page) *
+) {
   width: 100%;
 }
 select {
   text-overflow: ellipsis;
 }
 
-:is(button, label, .empty) svg:where(:not(.desktop *), .cloudPane *) {
+:is(button, label, .empty)
+  svg:where(:not(.desktop *), :is(.cloudPane, .desktop .page) *) {
   flex: none;
   width: var(--icon-button-icon-size);
   height: var(--icon-button-icon-size);
@@ -199,17 +211,17 @@ select {
 .login .google {
   display: grid;
   justify-self: center;
-  max-width: 100%;
-  border-radius: 5px;
-}
-.login .google img {
-  display: block;
   width: 198px;
   max-width: 100%;
-  height: auto;
+  height: 44px;
+  border-radius: 5px;
+  background: url("./google-Dark.png") center / contain no-repeat;
+  font-size: 0;
+}
+:is([data-theme="light"], [data-theme="sepia"]) .login .google {
+  background-image: url("./google-Light.png");
 }
 .login .google:enabled:hover {
-  background: none;
   box-shadow:
     0 1px 3px #1c272e2e,
     0 0 0 3px #80868b14;
@@ -217,8 +229,20 @@ select {
 .login .google:enabled:active {
   opacity: 0.86;
 }
-.login .google:disabled {
+.login .google:disabled,
+.login .email:disabled {
   opacity: 0.55;
+}
+
+.login .email {
+  justify-self: center;
+  width: 198px;
+  max-width: 100%;
+  min-height: 44px;
+  border: 1px solid #8e918f;
+  border-radius: 5px;
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .login .code {
@@ -243,12 +267,10 @@ select {
   letter-spacing: -0.05em;
 }
 
-@media (prefers-color-scheme: light) {
-  .login > div {
-    box-shadow:
-      0 10px 34px rgb(28 39 46 / 4.5%),
-      0 2px 6px rgb(28 39 46 / 2.5%);
-  }
+:is([data-theme="light"], [data-theme="sepia"]) .login > div {
+  box-shadow:
+    0 10px 34px rgb(28 39 46 / 4.5%),
+    0 2px 6px rgb(28 39 46 / 2.5%);
 }
 @media (max-width: 490px) {
   .login > div {
@@ -308,8 +330,7 @@ select {
   display: flex;
   flex: 1;
   min-height: 0;
-  /* No tile buttons stand over the top player row here, and no picker joins the move controls. */
-  --board-top-room: 0px;
+  /* No picker joins the move controls here. */
   --player-control-count: 0;
 }
 
@@ -425,14 +446,14 @@ select {
 
 .notice,
 .game .moves,
-details,
+details:where(:not(.appFrame *)),
 .empty {
   padding: var(--tile-text-margin);
 }
 .notice,
 .empty,
 .draft label,
-summary {
+summary:where(:not(.appFrame *)) {
   color: var(--muted);
 }
 .notice,
@@ -440,7 +461,7 @@ pre,
 [role="alert"] {
   overflow-wrap: anywhere;
 }
-[role="alert"] {
+[role="alert"]:where(:not(.appFrame *), .desktop .page *) {
   color: var(--refusal-color);
 }
 .game .notice {
@@ -465,7 +486,7 @@ pre,
   min-height: var(--entry-height);
   font-size: var(--analysis-heading-size);
 }
-details {
+details:where(:not(.appFrame *)) {
   border-top: var(--rule);
 }
 pre {
@@ -528,21 +549,56 @@ pre {
   }
 }
 
-@media (max-width: 760px) {
+/* Controls that a finger can press, in a narrow window and on a wide one with touch. */
+@media (max-width: 760px), (pointer: coarse) {
   :root {
-    --bar: 48px;
     --icon-button-width: 40px;
     --icon-button-height: 40px;
-    --gap: var(--tile-gap);
-    --inset: var(--tile-content-margin);
+    --button-height: 40px;
     --entry-height: 40px;
-  }
-
-  /* The board as wide as the phone allows, between rows and controls a finger can press. */
-  .diagram {
+    --tab-height: 40px;
     --player-height: 36px;
     --player-control-width: 40px;
     --player-control-compact-width: 40px;
+  }
+  /* Safari on the iPhone zooms into a field with smaller text. */
+  .gameFrame :is(input, select, textarea) {
+    font-size: 16px;
+  }
+  /* A finger that aims at another button must not block an account. */
+  .accounts .decision + .decision {
+    min-width: 0;
+    margin-left: auto;
+  }
+  .top {
+    --close-button-size: 40px;
+  }
+  .editor > .bar {
+    --close-button-size: 32px;
+  }
+  [role="menu"] {
+    --list-row-height: 40px;
+  }
+  [aria-label="Engine analysis"] header {
+    --move-line-height: 40px;
+  }
+  /* The rows of moves touch each other, so a tap between two of them still finds one. */
+  .editor [aria-label="Notation"] {
+    --analysis-reading-line: 32px;
+    --move-line-height: 32px;
+    --move-padding: 8px 6px;
+  }
+}
+
+@media (max-width: 760px) {
+  :root {
+    --bar: 48px;
+    --gap: var(--tile-gap);
+    --inset: var(--tile-content-margin);
+  }
+
+  /* The board as wide as the phone allows. */
+  .diagram {
     --tile-board-margin: 0 var(--tile-content-margin);
     flex: none;
     height: min(calc(100vw + 116px), calc(55svh + 144px));
@@ -567,17 +623,11 @@ pre {
   .game .moves {
     max-height: clamp(6rem, calc(100dvh - min(100vw, 55svh) - 280px), 30dvh);
   }
-  :is(.draft, .page search) :is(input, textarea) {
-    font-size: 16px;
-  }
   .pgn textarea {
     min-height: 38dvh;
   }
   .history {
     min-width: 0;
-  }
-  .history select {
-    max-width: 45vw;
   }
   .empty {
     min-height: var(--collection-min-height);
@@ -631,8 +681,25 @@ pre {
   font-weight: var(--analysis-main-weight);
 }
 .page {
+  /* The shared settings lay themselves out by this container and these spaces. */
+  --page-row-height: var(--bar);
+  --page-row-padding: 3px;
+  --page-row-inset: 4px;
+  --page-content-inset: 10px;
+  container: page / inline-size;
   border-radius: 0;
   scroll-margin-top: var(--bar);
+}
+/* In the frame of the desktop app, its page decides where the content starts. */
+.desktop .page {
+  --page-content-inset: inherit;
+  --inset: var(--page-content-inset);
+}
+.desktop .page :is(.notice, .feedback) {
+  padding-inline: var(--inset);
+}
+.page a {
+  color: var(--analysis-accent);
 }
 .page:focus {
   outline: none;
@@ -649,42 +716,229 @@ pre {
   grid-template-columns: auto minmax(0, 1fr);
   max-width: 18rem;
 }
-.account,
-.themes label {
+.account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap);
+  padding: var(--tile-text-margin);
+}
+.storage {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--analysis-subtitle-size);
+  white-space: nowrap;
+}
+.account .storage {
+  flex-basis: 100%;
+}
+.storage progress {
+  width: 6rem;
+  accent-color: var(--accent);
+}
+.accounts {
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  list-style: none;
+}
+.accounts li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem 15rem 25rem;
+  align-items: center;
+  gap: var(--gap);
+  padding: var(--gap) var(--inset);
+  border-bottom: 1px solid var(--list-line-color);
+}
+.accounts .person {
+  display: grid;
+}
+.accounts .contact,
+.accounts .state,
+.accounts label {
+  color: var(--muted);
+  font-size: var(--analysis-subtitle-size);
+}
+.accounts .state:has(select) {
+  display: grid;
+  justify-items: start;
+  gap: 0.25rem;
+}
+.accounts .state[data-state="waiting"] {
+  color: var(--accent);
+}
+.accounts .state[data-state="blocked"] {
+  color: var(--refusal-color);
+}
+:is(.accounts :is(form, label), .newAccount label, .storageByPlan label) {
   display: flex;
   align-items: center;
   gap: var(--gap);
 }
-.account,
-.themes {
-  padding: var(--tile-text-margin);
+.limit {
+  width: 9rem;
+  color: var(--text-color);
 }
-.themes {
-  display: grid;
-  justify-items: start;
+.accounts a {
+  text-decoration: none;
+}
+.accounts .decision {
+  min-width: 6rem;
+  justify-content: center;
+}
+@media (max-width: 1000px) {
+  .accounts li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .accounts li > :nth-child(n + 3) {
+    grid-column: 1 / -1;
+  }
+  .accounts li > span:empty {
+    display: none;
+  }
+  .accounts form {
+    flex-wrap: wrap;
+  }
+  .storageByPlan strong {
+    flex-basis: 100%;
+  }
+}
+.parts,
+.newAccount,
+.storageByPlan,
+.page .filters {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap);
+  padding: var(--gap) var(--inset);
+}
+.page :is(.newAccount, .storageByPlan) {
+  max-width: none;
   margin: 0;
-  border: 0;
+  border-bottom: 1px solid var(--list-line-color);
 }
-.themes legend {
-  padding: 0;
+:is(.newAccount, .storageByPlan) label {
+  white-space: nowrap;
+}
+.newAccount input[type="email"] {
+  flex: 0 1 20rem;
+  min-width: 0;
+}
+.overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+  gap: var(--inset);
+  padding: var(--inset);
+}
+.overview .card {
+  display: grid;
+  align-content: start;
+  gap: var(--gap);
+  padding: var(--inset);
+  border: 1px solid var(--list-line-color);
+  border-radius: var(--button-corner-radius);
+  text-align: start;
+}
+.overview .card:hover,
+.overview .card[data-waiting="true"] {
+  border-color: var(--accent);
+}
+.overview .card > :not(strong) {
   color: var(--muted);
 }
-.themes label {
-  min-height: var(--entry-height);
+.overview .card[data-waiting="true"] > strong + span {
+  color: inherit;
 }
-.themes input {
+.parts {
+  border-bottom: 1px solid var(--list-line-color);
+}
+.parts [aria-current="page"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.page .filters {
+  max-width: none;
+  margin: 0;
+}
+.filters input {
+  flex: 1 1 12rem;
   width: auto;
-  min-height: 0;
-  accent-color: var(--accent);
+}
+.inbox {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.inbox li {
+  display: grid;
+  justify-items: start;
+  gap: var(--gap);
+  padding: var(--gap) var(--inset);
+  border-bottom: 1px solid var(--list-line-color);
+}
+.inbox .sender {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--inset);
+  overflow-wrap: anywhere;
+}
+.inbox .sender > :not(strong) {
+  color: var(--muted);
+  font-size: var(--analysis-subtitle-size);
+}
+.inbox .sender > .deed {
+  color: inherit;
+  font-size: inherit;
+}
+.inbox .sender > .missing {
+  color: var(--refusal-color);
+}
+.inbox p {
+  max-width: 70ch;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.feedback {
+  display: grid;
+  justify-items: start;
+  gap: var(--inset);
+  max-width: 40rem;
+  padding: var(--tile-text-margin);
+}
+.feedback label {
+  display: grid;
+  gap: var(--gap);
+  width: 100%;
+}
+.feedback textarea {
+  padding: var(--gap);
+}
+:is(.accounts, .feedback) .choices {
+  display: flex;
+  align-items: center;
+  gap: var(--gap);
+}
+.feedback p:not([role="alert"]) {
+  color: var(--muted);
 }
 .gameFrame > :is(.empty, .page),
 .editor {
   grid-area: board;
 }
+/* The menus, the title and Save share the first row, or the first two in a narrow analysis. The
+   alerts and the board follow. */
 .editor {
+  container: editor / inline-size;
   display: grid;
-  grid-template-columns: auto minmax(100px, 1fr) auto;
-  grid-template-rows: var(--bar) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   grid-auto-rows: auto;
   gap: 0 var(--gap);
   overflow: auto;
@@ -692,7 +946,7 @@ pre {
   background: var(--tile-ground-color);
 }
 .editor:has(.pgn) {
-  grid-template-rows: var(--bar) minmax(400px, 1fr);
+  grid-template-rows: auto auto auto minmax(400px, 1fr);
 }
 .editor > .bar,
 .draft,
@@ -704,6 +958,10 @@ pre {
   margin-inline: calc(-1 * var(--gap) / 2);
   padding-inline: calc(var(--gap) / 2);
   border-bottom: var(--rule);
+}
+.editor > .bar > .actionButton[aria-pressed="true"] {
+  color: var(--analysis-accent);
+  background: var(--analysis-tint);
 }
 .editor > .bar {
   grid-column: 1;
@@ -720,7 +978,7 @@ pre {
 }
 .draft {
   grid-column: 2;
-  min-width: 0;
+  min-width: 100px;
 }
 .draft label {
   flex: 1;
@@ -735,7 +993,7 @@ pre {
 }
 .draft:has(.pgn) {
   grid-column: 1 / -1;
-  grid-row: 2;
+  grid-row: 4;
   flex-direction: column;
   margin: var(--tile-gap);
   padding: var(--inset);
@@ -754,15 +1012,38 @@ pre {
   padding: var(--inset);
   background: var(--background-color);
 }
+.editor > .alerts {
+  grid-row: 3;
+  /* The tabs stay above the page while it scrolls. */
+  scroll-margin-top: var(--bar);
+}
+.editor > .notice {
+  grid-row: 4;
+}
 .editor > .desktop {
   display: flex;
   flex-direction: column;
-  grid-row: 2;
+  grid-row: 4;
   padding: var(--tile-gap);
   background: var(--tile-ground-color);
 }
-.history select {
-  max-width: 120px;
+/* The width that the first row needs for a finger and with the versions of a saved analysis. The
+   icon bar takes its part of the window, so only the analysis itself tells whether they fit. */
+@container editor (max-width: 1050px) {
+  .editor > .bar {
+    grid-column: 1 / -1;
+    margin: 0;
+    flex-wrap: wrap;
+  }
+  .draft {
+    grid-row: 2;
+    grid-column: 1 / 3;
+    min-width: 0;
+    margin-left: 0;
+  }
+  .actions {
+    grid-row: 2;
+  }
 }
 @media (max-width: 960px) {
   .gameFrame {
@@ -785,31 +1066,6 @@ pre {
   .scrim,
   .gameFrame > .scrim:enabled:hover {
     background: #0006;
-  }
-  .editor {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto auto minmax(0, 1fr);
-  }
-  .editor > .bar {
-    grid-column: 1 / -1;
-    margin: 0;
-    flex-wrap: wrap;
-  }
-  .draft {
-    grid-row: 2;
-    grid-column: 1;
-    margin-left: 0;
-  }
-  .actions {
-    grid-row: 2;
-    grid-column: 2;
-  }
-  .editor > .desktop,
-  .draft:has(.pgn) {
-    grid-row: 3;
-  }
-  .editor:has(.pgn) {
-    grid-template-rows: auto auto minmax(400px, 1fr);
   }
 }
 @media (max-width: 760px) {
@@ -845,8 +1101,56 @@ pre {
   .top button[aria-current] {
     width: min(37vw, var(--tab-width));
   }
+  /* The menus and buttons share one row from 360 pixels. */
   .editor > .bar {
+    --position-button-padding: 0 4px;
+    --button-padding: 0 5px;
+    --tile-content-margin: 2px;
     padding: 0 4px;
     gap: 1px;
+  }
+}
+/* On a phone held sideways the menus, the title and Save share one row, so that the whole board
+   fits under it. */
+@media (min-aspect-ratio: 8 / 5) and (max-height: 500px) and (pointer: coarse) {
+  :root {
+    --bar: 40px;
+  }
+  .editor > .bar {
+    grid-column: 1;
+    margin-right: calc(-1 * var(--gap) / 2);
+    min-height: 0;
+  }
+  .draft {
+    grid-row: 1;
+    grid-column: 2;
+    min-width: 100px;
+    margin-left: calc(-1 * var(--gap) / 2);
+  }
+  .actions {
+    grid-row: 1;
+  }
+  .history svg,
+  .actions span[role="status"] {
+    display: none;
+  }
+  /* The disk alone leaves room for the versions of a saved analysis. The text still names the
+     button for a screen reader. */
+  .actions .primary:has(.lucide-save) {
+    gap: 0;
+    font-size: 0;
+  }
+  .editor > .desktop {
+    --low-board-height: calc(100svh - 2 * var(--bar) - 2 * var(--tile-gap));
+    --low-board-top: calc(var(--bar) + var(--tile-gap));
+  }
+  .cloudPane {
+    scroll-margin-top: calc(var(--bar) + var(--tile-gap));
+  }
+}
+@media (min-width: 761px) {
+  /* Here the analysis scrolls under the tabs instead of the page. */
+  .editor > .desktop {
+    --low-board-top: var(--tile-gap);
   }
 }

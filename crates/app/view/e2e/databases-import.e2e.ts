@@ -34,6 +34,7 @@ import {
   expectFilePickerReady,
   expectSelectedCollection,
   filesAction,
+  showImport,
 } from "./library";
 import { removeFolder } from "./remove-folder";
 
@@ -136,7 +137,7 @@ describe("import a PGN into a local collection", () => {
         await window.close();
         await expect(
           app.$(
-            "p=An import is still running. zobrist closes when it finishes. Close again to stop it and quit.",
+            "p=An import is still running. Zobrist closes when it finishes. Close again to stop it and quit.",
           ),
         ).toBeDisplayed();
         await check(app, window, release);
@@ -170,7 +171,7 @@ describe("import a PGN into a local collection", () => {
         "New game",
       );
       await app
-        .$('section[aria-label="Collections"]')
+        .$('section[aria-label="Databases"]')
         .$("aria/Held.zobrist")
         .click();
       await expectSelectedCollection(app, join(collections, "Held.zobrist"));
@@ -268,6 +269,59 @@ describe("import a PGN into a local collection", () => {
     });
   });
 
+  it("saves a chosen file in the library under its own name, or where the player wants it", async () => {
+    await onFiles(async (app) => {
+      await showImport(app, "PGN file");
+      const page = app.$('main:not([hidden]) section[aria-label="PGN file"]');
+      const chooseFile = async (path: string | null) => {
+        await answerNextPicker("PickDatabaseSource", path, app);
+        await page.$("button=Choose file…").click();
+        await app.waitUntil(() =>
+          app.execute<boolean, []>("return Boolean(window.pickerRequest)"),
+        );
+      };
+      await chooseFile(null);
+      await expect(page.$("button=Import")).not.toExist();
+
+      const archive = join(directory, "Season.zip");
+      writeFileSync(
+        archive,
+        Buffer.concat([
+          ...createZipArchiveSync([
+            ZipEntry.createSync("spring/Club night.pgn", readFileSync(clean)),
+            ZipEntry.createSync("Autumn.pgn", readFileSync(damaged)),
+          ]),
+        ]),
+      );
+      await chooseFile(archive);
+      await expect(page.$("button=Import")).toBeDisabled();
+      await page.$("bdi=spring/Club night.pgn").click();
+      await expect(page).toHaveText(
+        expect.stringContaining("Becomes the database “Club night”"),
+      );
+      await page.$("button=Import").click();
+      // Without a library folder a test build saves beside its own data.
+      const saved = join(
+        directory,
+        "data/io.github.echo8134.zobrist.nightly/Databases/Club night.zobrist",
+      );
+      await expect(page.$('[role="status"] bdi')).toHaveText(saved);
+
+      const elsewhere = join(collections, "Autumn 2026.zobrist");
+      await page.$("bdi=Autumn.pgn").click();
+      await answerNextPicker("PickNewDatabasePath", elsewhere, app);
+      await page.$("button=Choose place…").click();
+      await expect(page.$('[role="status"] bdi')).toHaveText(elsewhere);
+      expect(await app.execute("return window.pickerRequest")).toEqual({
+        type: "PickNewDatabasePath",
+        name: "Autumn",
+      });
+      await expect(page).toHaveText(expect.stringContaining("problem"));
+      await page.$("button=Open database").click();
+      await expectSelectedCollection(app, elsewhere);
+    });
+  });
+
   it("can cancel a ZIP choice or import only the chosen nested PGN", async () => {
     const source = join(directory, "Training.zip");
     const archive = Buffer.concat([
@@ -341,7 +395,7 @@ describe("import a PGN into a local collection", () => {
     });
     await onFiles(async (app) => {
       await app
-        .$('section[aria-label="Collections"]')
+        .$('section[aria-label="Databases"]')
         .$("aria/Study.zobrist")
         .click();
       await expectSelectedCollection(app, study);
@@ -404,7 +458,7 @@ describe("import a PGN into a local collection", () => {
     expect(readdirSync(collections)).toEqual(["Study.zobrist"]);
     await onFiles(async (app) => {
       await app
-        .$('section[aria-label="Collections"]')
+        .$('section[aria-label="Databases"]')
         .$("aria/Study.zobrist")
         .click();
       await expectSelectedCollection(app, study);
@@ -497,7 +551,7 @@ describe("import a PGN into a local collection", () => {
       ).toBeDisplayed();
       await allCollections(app);
       await app
-        .$('section[aria-label="Collections"]')
+        .$('section[aria-label="Databases"]')
         .$("aria/Study.zobrist")
         .click();
       await expectSelectedCollection(app, join(collections, "Study.zobrist"));
@@ -527,7 +581,7 @@ describe("import a PGN into a local collection", () => {
       await release();
       await app.$("nav").$("aria/Files").click();
       await expect(app.$("main:not([hidden]) div > p[role=status]")).toHaveText(
-        `The collection was saved at ${study}. Could not read the database collection at ${list}. Your existing database files are untouched. Restore the list from a backup or move it aside, then reopen Files. Use “Open file…” to register the saved file.`,
+        `The database was saved at ${study}. Could not read the list of databases at ${list}. Your existing database files are untouched. Restore the list from a backup or move it aside, then reopen Files. Use “Open file…” to register the saved file.`,
       );
       const recovery = await app
         .$("main:not([hidden]) div > p[role=status]")
@@ -546,10 +600,12 @@ describe("import a PGN into a local collection", () => {
         await importPgn(app, source, null);
         if (source) {
           await expect(
-            app.$(`section[aria-label="Collection"] button[title="${source}"]`),
+            app.$(
+              `section[aria-label="Files and folders"] button[title="${source}"]`,
+            ),
           ).toBeDisplayed();
           await expect(
-            app.$('section[aria-label="Collections"] li'),
+            app.$('section[aria-label="Databases"] li'),
           ).not.toExist();
         } else
           await expect(app.$("h2=Open a file to get started")).toBeDisplayed();
@@ -586,7 +642,7 @@ describe("import a PGN into a local collection", () => {
         app.$("main:not([hidden])").$("span=3 games"),
       ).toBeDisplayed();
       await allCollections(app);
-      const overview = app.$('section[aria-label="Collections"]');
+      const overview = app.$('section[aria-label="Databases"]');
       await expect(overview.$("aria/Study.zobrist")).toBeDisplayed();
       await expect(overview.$("aria/Retry.zobrist")).toBeDisplayed();
       await expect(overview.$$("li")).toBeElementsArrayOfSize(2);

@@ -1,0 +1,235 @@
+/* Two lists stand beside each other. */
+.roomy {
+  width: min(2 * var(--dialog-width), 90vw);
+}
+
+.find {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--field-height);
+  margin-top: var(--list-gap-above);
+  padding: var(--field-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--background-color);
+  color: var(--text-color);
+  font: inherit;
+}
+
+/* The window keeps its height while the names change. */
+.players {
+  display: grid;
+  height: 45vh;
+}
+
+.players > * {
+  min-height: 0;
+}
+
+.sides {
+  display: flex;
+  gap: var(--files-toolbar-gap);
+  margin: var(--list-gap-above) 0 0;
+  padding: 0;
+  border: none;
+}
+
+.sides button[aria-pressed="true"] {
+  border-color: var(--analysis-accent);
+  background: var(--analysis-tint);
+  color: var(--analysis-accent);
+}
+
+.note {
+  margin: var(--files-toolbar-gap) 0 0;
+  color: var(--file-line-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+  gap: var(--collection-gap);
+  height: 50vh;
+  margin-top: var(--list-gap-above);
+}
+
+.scroll,
+.details {
+  overflow: auto;
+  scrollbar-color: var(--tile-scrollbar-color) transparent;
+  scrollbar-width: thin;
+}
+
+.list {
+  width: 100%;
+  border-spacing: 0;
+  table-layout: fixed;
+  text-align: left;
+}
+
+.list th,
+.list td {
+  height: var(--list-row-height);
+  padding: var(--list-cell-padding);
+  overflow: hidden;
+  border-bottom: 1px solid var(--list-line-color);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  background: var(--background-color);
+  color: var(--list-head-color);
+  font-weight: var(--list-head-weight);
+}
+
+.scroll tbody tr {
+  cursor: pointer;
+}
+
+.scroll tbody tr:hover {
+  background: var(--top-bar-background-color);
+}
+
+.scroll tbody tr[aria-selected="true"] {
+  background: var(--analysis-tint);
+}
+
+.scroll tbody tr[aria-selected="true"] td:first-child {
+  box-shadow: inset var(--analysis-branch-line) 0 var(--analysis-accent);
+}
+
+.list button {
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.moves {
+  color: var(--file-line-color);
+}
+
+.list .figure {
+  width: 4.5rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.list .share {
+  width: 8.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.percent {
+  float: right;
+}
+
+.bar {
+  display: inline-flex;
+  width: 4rem;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  vertical-align: middle;
+}
+
+/* Of the opponent. */
+.won,
+.drawn,
+.lost {
+  flex: 0 1 0;
+}
+
+.won {
+  background: var(--analysis-accent);
+}
+
+.drawn {
+  background: color-mix(in srgb, var(--analysis-accent) 40%, transparent);
+}
+
+.lost {
+  background: color-mix(in srgb, var(--text-color) 18%, transparent);
+}
+
+.details h3,
+.details h4 {
+  margin: 0;
+  font-size: var(--text-size);
+  font-weight: var(--heading-weight);
+}
+
+.details h4 {
+  margin-top: var(--collection-inset);
+  color: var(--list-head-color);
+  font-weight: var(--list-head-weight);
+}
+
+.details p {
+  margin: var(--tab-strip-gap) 0 var(--collection-inset);
+  line-height: 1.5;
+}
+
+.games {
+  margin: var(--tab-strip-gap) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.games button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 5.5rem;
+  gap: var(--files-toolbar-gap);
+  align-items: center;
+  width: 100%;
+  min-height: var(--list-row-height);
+  padding: var(--list-cell-padding);
+  border: none;
+  border-bottom: 1px solid var(--list-line-color);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.games button:hover {
+  background: var(--top-bar-background-color);
+}
+
+.games span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.games span + span {
+  color: var(--file-line-color);
+}
+
+.spread {
+  margin-right: auto;
+}
+
+@media (width < 760px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: auto;
+  }
+
+  .scroll,
+  .details {
+    overflow: visible;
+  }
+}

@@ -1,0 +1,62 @@
+.choices {
+  display: grid;
+  gap: var(--files-toolbar-gap);
+  margin: var(--list-gap-above) 0 0;
+  padding: 0;
+  border: none;
+}
+
+.choices label {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+}
+
+.choices select {
+  width: 100%;
+  height: var(--button-height);
+  padding: var(--field-padding);
+  border: 1px solid var(--button-line-color);
+  border-radius: var(--button-corner-radius);
+  background: var(--button-background-color);
+  color: var(--text-color);
+  font: inherit;
+}
+
+.choices select:disabled {
+  opacity: 0.6;
+}
+
+.choices p {
+  margin: 0;
+  color: var(--file-line-color);
+}
+
+/* The bar keeps its height while its text and its buttons change, so the board stays in place. */
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  padding: var(--refused-save-padding);
+}
+
+.bar p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.bar p:first-child {
+  flex: 1 1 180px;
+  font-weight: var(--analysis-main-weight);
+}
+
+.bar [role="alert"] {
+  color: var(--refusal-color);
+}
+
+.bar button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

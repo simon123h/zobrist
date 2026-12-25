@@ -4,40 +4,52 @@ import {
   Database,
   Ellipsis,
   GraduationCap,
+  LayoutGrid,
+  List,
   type LucideIcon,
   Mail,
   Star,
   UserRound,
 } from "lucide-react";
-import { type MouseEvent, useState } from "react";
-import type { FileOptions } from "../../component";
+import { type MouseEvent, useEffect, useState } from "react";
 import files from "../../controls/CollectionPage.module.css";
 import { FileGroup } from "../../controls/FileGroup";
+import { IconButton } from "../../controls/IconButton";
 import { Menu, type MenuPoint } from "../../controls/Menu";
-import { searchText } from "../../controls/searchText";
 import type { CollectionCard } from "../../generated/CollectionCard";
-import type { CollectionRole } from "../../generated/CollectionRole";
 import type { CollectionTag } from "../../generated/CollectionTag";
+import type { CollectionUse } from "../../generated/CollectionUse";
 import type { DatabaseEntry } from "../../generated/DatabaseEntry";
+import type { Side } from "../../generated/Side";
 import type { TagEdit } from "../../generated/TagEdit";
 import { ask, errorText } from "../../ipc";
 import page from "./Library.module.css";
+import { chooseView, useLibraryView } from "./libraryView";
 
 export const blankCard: CollectionCard = {
   title: "",
-  role: "General",
+  uses: [],
   favorite: false,
   searches: [],
 };
 export type Cards = Record<string, CollectionCard>;
+export type CardChange = (card: CollectionCard) => CollectionCard;
 
-export const repertoireRoles = {
+const repertoires = {
   white: "WhiteRepertoire",
   black: "BlackRepertoire",
 } as const;
 
-function isRepertoire(role: CollectionRole) {
-  return role === repertoireRoles.white || role === repertoireRoles.black;
+export function isRepertoireFor(side: Side, card: CollectionCard | undefined) {
+  return card?.uses.includes(repertoires[side]) ?? false;
+}
+
+export function isRepertoire(card: CollectionCard) {
+  return isRepertoireFor("white", card) || isRepertoireFor("black", card);
+}
+
+export function isRepertoireForBoth(card: CollectionCard) {
+  return isRepertoireFor("white", card) && isRepertoireFor("black", card);
 }
 
 const {
@@ -47,6 +59,10 @@ const {
   name: pageName,
   choices: pageChoices,
   shown: pageShown,
+  heading: pageHeading,
+  tiles: pageTiles,
+  overview: pageOverview,
+  columns: pageColumns,
 } = page;
 const {
   line: filesLine,
@@ -56,27 +72,59 @@ const {
   confirmationActions: filesConfirmationActions,
   button: filesButton,
 } = files;
-const roles = [
-  ["MyGames", "My games", UserRound],
-  [repertoireRoles.white, "White repertoire", ChessKnight],
-  [repertoireRoles.black, "Black repertoire", ChessKnight],
-  ["Training", "Training", GraduationCap],
-  ["Correspondence", "Correspondence", Mail],
-  ["Reference", "Reference", BookOpen],
-  ["General", "General", Database],
-] as const satisfies readonly [CollectionRole, string, LucideIcon][];
+const oneColor = ["White repertoire", "Black repertoire"];
+const bothColors = "Repertoire for both colours";
+/** The entries of Use as, each with the uses that it stands for. General stands for none. */
+const choices: readonly [string, LucideIcon, readonly CollectionUse[]][] = [
+  ["My games", UserRound, ["MyGames"]],
+  ["White repertoire", ChessKnight, [repertoires.white]],
+  ["Black repertoire", ChessKnight, [repertoires.black]],
+  [bothColors, ChessKnight, [repertoires.white, repertoires.black]],
+  ["Training", GraduationCap, ["Training"]],
+  ["Correspondence", Mail, ["Correspondence"]],
+  ["Reference", BookOpen, ["Reference"]],
+  ["General", Database, []],
+];
+
+const isChosen = ({ uses }: CollectionCard, own: readonly CollectionUse[]) =>
+  own.length ? own.every((use) => uses.includes(use)) : !uses.length;
+
+/** The ticked entries of Use as. */
+export function chosenUses(card: CollectionCard) {
+  return choices.flatMap(([name, , own]) =>
+    isChosen(card, own) ? [name] : [],
+  );
+}
+
+/** The card after a click on an entry of Use as. */
+export function chooseUse(card: CollectionCard, name: string): CollectionCard {
+  const own = choices.find(([choice]) => choice === name)?.[2] ?? [];
+  if (!own.length) return { ...card, uses: [] };
+  const others = card.uses.filter((use) => !own.includes(use));
+  return { ...card, uses: isChosen(card, own) ? others : [...others, ...own] };
+}
+
+/** The groups of a database. A repertoire for both colors is not listed for each color too. */
+function groupNames(card: CollectionCard) {
+  const names = chosenUses(card);
+  return isRepertoireForBoth(card)
+    ? names.filter((name) => !oneColor.includes(name))
+    : names;
+}
 
 type Props = {
   listing: ReturnType<typeof groupCollections>;
   entries: DatabaseEntry[];
+  versions: ReadonlyMap<string, number>;
   cards: Cards;
   tags: readonly CollectionTag[];
   busy: boolean;
   inspect: (path: string, background?: boolean) => void;
-  save: (path: string, card: CollectionCard) => void;
+  change: (path: string, change: CardChange) => void;
   editTags: (edit: TagEdit) => void;
   remove: (path: string) => void;
-  compose: (paths: string[], backup?: boolean) => void;
+  compose: (paths: string[], name?: string, backup?: boolean) => void;
+  train: (path: string) => void;
 };
 type Active = {
   entry: DatabaseEntry;
@@ -87,7 +135,7 @@ type Active = {
 type Edit = { entry: DatabaseEntry; kind: "Rename" | "Merge" | "Tag" };
 const editTitles = {
   Rename: "Rename in Files",
-  Merge: "Merge into a new collection",
+  Merge: "Merge into a new database",
   Tag: "New tag",
 };
 const editActions = {
@@ -96,8 +144,13 @@ const editActions = {
   Tag: "Create tag",
 };
 
-function displayName(entry: DatabaseEntry, card: CollectionCard) {
+export function displayName(entry: DatabaseEntry, card: CollectionCard) {
   return card.title || entry.name.replace(/\.zobrist$/i, "") || entry.name;
+}
+/** The day on the player's clock, such as 2026-12-24. */
+function isoDay(date: Date) {
+  const two = (number: number) => String(number).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 function tagNames(tags: readonly CollectionTag[], path: string) {
   return tags.flatMap(({ name, collections }) =>
@@ -107,61 +160,81 @@ function tagNames(tags: readonly CollectionTag[], path: string) {
 export function groupCollections(
   entries: DatabaseEntry[],
   cards: Cards,
-  search: string,
-  kind: FileOptions["fileKind"],
-  tags: readonly CollectionTag[] = [],
+  repertoire = false,
 ) {
-  const needle = searchText(search.trim());
   const names = new Map<string, number>();
   const groups = new Map<string, DatabaseEntry[]>();
   let count = 0;
-  for (const entry of entries) {
-    const card = cards[entry.path] ?? blankCard;
-    if (kind === "Opening repertoire" && !isRepertoire(card.role)) continue;
+  const cardOf = ({ path }: DatabaseEntry) => cards[path] ?? blankCard;
+  const favoritesFirst = entries.toSorted(
+    (left, right) =>
+      Number(cardOf(right).favorite) - Number(cardOf(left).favorite),
+  );
+  for (const entry of favoritesFirst) {
+    const card = cardOf(entry);
+    if (repertoire && !isRepertoire(card)) continue;
     const name = displayName(entry, card);
     names.set(name, (names.get(name) ?? 0) + 1);
-    const label = roles.find(([role]) => role === card.role)?.[1];
-    if (
-      kind === "PGN files" ||
-      kind === "Folders" ||
-      (kind === "Favorites" && !card.favorite) ||
-      ![
-        name,
-        entry.name,
-        entry.path,
-        label,
-        ...tagNames(tags, entry.path),
-      ].some((value) => value && searchText(value).includes(needle))
-    )
-      continue;
     count++;
-    const key = card.role;
-    const group = groups.get(key) ?? [];
-    group.push(entry);
-    groups.set(key, group);
+    for (const group of groupNames(card)) {
+      if (repertoire && group !== bothColors && !oneColor.includes(group))
+        continue;
+      groups.set(group, [...(groups.get(group) ?? []), entry]);
+    }
   }
 
-  return {
-    groups,
-    names,
-    count,
-    searching: !!needle,
-    repertoire: kind === "Opening repertoire",
-  };
+  return { groups, names, count, repertoire };
+}
+
+/** The number of games in each database that can be read as it is. */
+function useGameCounts(
+  entries: DatabaseEntry[],
+  versions: ReadonlyMap<string, number>,
+  wanted: boolean,
+) {
+  const [counts, setCounts] = useState<ReadonlyMap<string, number>>(new Map());
+  useEffect(() => {
+    if (!wanted) return;
+    let current = true;
+    const paths = entries.map(({ path }) => path);
+    void ask({ type: "CountGames", paths }).then(
+      ({ games }) => {
+        if (current)
+          setCounts(
+            new Map(
+              paths.flatMap((path, index) => {
+                const count = games[index];
+                return count == null ? [] : [[path, count] as const];
+              }),
+            ),
+          );
+      },
+      // The databases stay usable without their numbers.
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [entries, versions, wanted]);
+  return counts;
 }
 
 export function Library({
-  listing: { groups, names, searching, repertoire },
+  listing: { groups, names, repertoire },
   entries,
+  versions,
   cards,
   tags,
   busy,
   inspect,
-  save,
+  change,
   editTags,
   remove,
   compose,
+  train,
 }: Props) {
+  const tiles = useLibraryView() === "Tiles" && !repertoire;
+  const counts = useGameCounts(entries, versions, !repertoire);
   const [menu, setMenu] = useState<Active>();
   const [revealError, setRevealError] = useState<{
     path: string;
@@ -185,120 +258,180 @@ export function Library({
   const selectedCard = selected
     ? (cards[selected.path] ?? blankCard)
     : blankCard;
+  const selectedName = selected ? displayName(selected, selectedCard) : "";
   return (
-    <section className={pageLibrary} aria-label="Collections">
-      <div className={pageGroups}>
-        {roles.map(([key, label]) => {
-          const group = groups.get(key) ?? [];
+    <section
+      className={`${pageLibrary} ${repertoire ? "" : pageOverview}`}
+      aria-label="Databases"
+    >
+      {!repertoire && (
+        <div className={pageHeading}>
+          <h2>Databases</h2>
+          <IconButton
+            name="Tiles"
+            icon={LayoutGrid}
+            pressed={tiles}
+            onClick={() => chooseView("Tiles")}
+          />
+          <IconButton
+            name="List"
+            icon={List}
+            pressed={!tiles}
+            onClick={() => chooseView("List")}
+          />
+        </div>
+      )}
+      <div
+        className={`${pageGroups} ${repertoire ? "" : tiles ? pageTiles : pageColumns}`}
+      >
+        {choices.map(([label, Icon]) => {
+          // A tile names every use, so it stands once, in the first of its groups.
+          const group = (groups.get(label) ?? []).filter(
+            ({ path }) =>
+              !tiles || groupNames(cards[path] ?? blankCard)[0] === label,
+          );
           if (
             repertoire &&
             !busy &&
             groups.size === 1 &&
             !group.length &&
-            isRepertoire(key)
+            !groups.has(bothColors) &&
+            oneColor.includes(label)
           )
             return (
-              <p key={key} className={filesLine}>
+              <p key={label} className={filesLine}>
                 In Files, open a database menu and choose Use as → {label}.
               </p>
             );
-          return (
-            <FileGroup
-              key={key}
-              label={label}
-              count={group.length}
-              searching={searching}
-            >
-              <ul>
-                {group.map((entry) => {
-                  const { path } = entry;
-                  const card = cards[path] ?? blankCard;
-                  const name = card.title || entry.name;
-                  const [, , Icon] =
-                    roles.find(([value]) => value === card.role) ?? roles[6];
-                  const display = displayName(entry, card);
-                  const subtitle = (names.get(display) ?? 0) > 1 ? path : "";
-                  const assigned = tagNames(tags, path);
-                  const openButton = (
-                    <button
-                      type="button"
-                      className={pageOpen}
-                      aria-label={name}
-                      aria-description={path}
-                      disabled={busy}
-                      onClick={(event) =>
-                        inspect(path, event.ctrlKey || event.metaKey)
+          const list = (
+            <ul>
+              {group.map((entry) => {
+                const { path } = entry;
+                const card = cards[path] ?? blankCard;
+                const name = card.title || entry.name;
+                const display = displayName(entry, card);
+                const subtitle = (names.get(display) ?? 0) > 1 ? path : "";
+                const assigned = tagNames(tags, path);
+                const count = counts.get(path);
+                const usedAs = (tiles ? groupNames(card) : []).join(" · ");
+                const openButton = (
+                  <button
+                    type="button"
+                    className={pageOpen}
+                    aria-label={name}
+                    aria-description={path}
+                    disabled={busy}
+                    onClick={(event) =>
+                      inspect(path, event.ctrlKey || event.metaKey)
+                    }
+                    onMouseDown={(event) => {
+                      if (event.button === 1) event.preventDefault();
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault();
+                        inspect(path, true);
                       }
-                      onMouseDown={(event) => {
-                        if (event.button === 1) event.preventDefault();
-                      }}
-                      onAuxClick={(event) => {
-                        if (event.button === 1) {
-                          event.preventDefault();
-                          inspect(path, true);
-                        }
-                      }}
-                    >
-                      <Icon aria-hidden="true" />
-                      <span>
-                        {display}
-                        {subtitle && <small>{subtitle}</small>}
-                        {assigned.length > 0 && (
-                          <small data-tags="">{assigned.join(" · ")}</small>
+                    }}
+                  >
+                    <Icon aria-hidden="true" />
+                    <span>
+                      {display}
+                      {subtitle && <small>{subtitle}</small>}
+                      {assigned.length > 0 && (
+                        <small data-tags="">{assigned.join(" · ")}</small>
+                      )}
+                    </span>
+                    {(usedAs || count !== undefined) && (
+                      <small data-facts="">
+                        {usedAs}
+                        {usedAs && count !== undefined && " · "}
+                        {count !== undefined && (
+                          <data value={count}>
+                            {`${count.toLocaleString("en")} ${count === 1 ? "game" : "games"}`}
+                          </data>
                         )}
-                      </span>
-                    </button>
-                  );
-                  if (repertoire) return <li key={path}>{openButton}</li>;
-                  const favorite = () =>
-                    save(path, { ...card, favorite: !card.favorite });
+                      </small>
+                    )}
+                  </button>
+                );
+                if (repertoire)
                   return (
-                    <li
-                      key={path}
-                      onContextMenu={(event) => show(entry, event)}
-                    >
+                    <li key={path}>
                       {openButton}
                       <button
                         type="button"
-                        aria-label={`Favorite ${name}`}
+                        aria-label={`Train ${name}`}
                         aria-description={subtitle || undefined}
-                        aria-pressed={card.favorite}
-                        title={
-                          card.favorite
-                            ? "Remove from favorites"
-                            : "Add to favorites"
-                        }
                         disabled={busy}
-                        onClick={favorite}
+                        onClick={() => train(path)}
                       >
-                        <Star aria-hidden="true" />
+                        <GraduationCap aria-hidden="true" />
+                        Train
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`Manage ${name}`}
-                        aria-description={subtitle || undefined}
-                        aria-haspopup="menu"
-                        aria-expanded={menu?.entry.path === path}
-                        title="Manage collection"
-                        disabled={busy}
-                        onClick={(event) => show(entry, event)}
-                      >
-                        <Ellipsis aria-hidden="true" />
-                      </button>
-                      {revealError?.path === path && (
-                        <span role="alert">{revealError.message}</span>
-                      )}
                     </li>
                   );
-                })}
-              </ul>
+                const favorite = () =>
+                  change(path, (card) => ({
+                    ...card,
+                    favorite: !card.favorite,
+                  }));
+                return (
+                  <li key={path} onContextMenu={(event) => show(entry, event)}>
+                    {openButton}
+                    <button
+                      type="button"
+                      aria-label={`Favourite ${name}`}
+                      aria-description={subtitle || undefined}
+                      aria-pressed={card.favorite}
+                      title={
+                        card.favorite
+                          ? "Remove from favourites"
+                          : "Add to favourites"
+                      }
+                      disabled={busy}
+                      onClick={favorite}
+                    >
+                      <Star aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Manage ${name}`}
+                      aria-description={subtitle || undefined}
+                      aria-haspopup="menu"
+                      aria-expanded={menu?.entry.path === path}
+                      title="Manage database"
+                      disabled={busy}
+                      onClick={(event) => show(entry, event)}
+                    >
+                      <Ellipsis aria-hidden="true" />
+                    </button>
+                    {revealError?.path === path && (
+                      <span role="alert">{revealError.message}</span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          );
+          if (tiles)
+            return (
+              group.length > 0 && (
+                <section key={label} aria-label={label}>
+                  {list}
+                </section>
+              )
+            );
+          return (
+            <FileGroup key={label} label={label} count={group.length}>
+              {list}
             </FileGroup>
           );
         })}
       </div>
       {menu && selected && (
         <Menu
-          name="Manage collection"
+          name="Manage database"
           placement={{
             point: menu.point,
             submenu: menu.submenu ?? null,
@@ -328,11 +461,14 @@ export function Library({
             },
             {
               name: "Use as",
-              entries: roles.map(([role, name]) => ({
+              entries: choices.map(([name, , own]) => ({
                 name,
-                checked: selectedCard.role === role,
-                disabled: busy,
-                run: () => save(selected.path, { ...selectedCard, role }),
+                checked: isChosen(selectedCard, own),
+                // While a choice is saved, a disabled entry would lose the focus.
+                disabled: false,
+                staysOpen: true,
+                run: () =>
+                  change(selected.path, (card) => chooseUse(card, name)),
               })),
             },
             {
@@ -384,11 +520,12 @@ export function Library({
             { separator: "files" },
             {
               name: "Make a copy…",
+              note: "A second database in Files to work on",
               disabled: busy,
-              run: () => compose([selected.path]),
+              run: () => compose([selected.path], `${selectedName} copy`),
             },
             {
-              name: "Merge into a new collection…",
+              name: "Merge into a new database…",
               disabled: busy || entries.length < 2,
               run: () => {
                 setHasSources(false);
@@ -397,8 +534,14 @@ export function Library({
             },
             {
               name: "Save backup…",
+              note: "A dated file to keep safe, not listed in Files",
               disabled: busy,
-              run: () => compose([selected.path], true),
+              run: () =>
+                compose(
+                  [selected.path],
+                  `${selectedName} backup ${isoDay(new Date())}`,
+                  true,
+                ),
             },
             { separator: "remove" },
             {
@@ -431,10 +574,10 @@ export function Library({
               const form = new FormData(event.currentTarget);
               const path = edit.entry.path;
               if (edit.kind === "Rename")
-                save(path, {
-                  ...(cards[path] ?? blankCard),
+                change(path, (card) => ({
+                  ...card,
                   title: String(form.get("title") ?? ""),
-                });
+                }));
               else if (edit.kind === "Tag")
                 editTags({
                   Create: {
@@ -490,7 +633,7 @@ export function Library({
             ) : (
               <>
                 <p>
-                  Append games from these collections in the order shown.
+                  Append games from these databases in the order shown.
                   Duplicate games are kept. Originals stay unchanged.
                 </p>
                 <fieldset
@@ -525,7 +668,7 @@ export function Library({
                 Cancel
               </button>
               <button
-                className={filesButton}
+                className={`${filesButton} mainButton`}
                 type="submit"
                 disabled={edit.kind === "Merge" && !hasSources}
               >

@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, test, vi } from "vitest";
+import { Answered } from "../component";
 import { GameRows, gamesFor, selectGames } from "./GameRows";
 import { Menu } from "./Menu";
 
@@ -157,4 +158,32 @@ test("only a browsing list offers row previews with a single keyboard stop", () 
   expect(table.match(/aria-selected="true"/g)).toHaveLength(1);
   expect(table.match(/tabindex="0"/gi)).toHaveLength(1);
   expect(open).not.toHaveBeenCalled();
+});
+
+test("the menu offers no action that nothing can answer", () => {
+  shown.menu = { point: { x: 0, y: 0 } };
+  renderToStaticMarkup(
+    <Answered value={(type) => type === "UseDatabaseGames"}>
+      <GameRows
+        rows={rows.slice(0, 1)}
+        open={vi.fn()}
+        browse={{
+          selection: undefined,
+          select: vi.fn(),
+          copy: vi.fn(),
+          act: vi.fn(),
+        }}
+      />
+    </Answered>,
+  );
+  const entries = vi.mocked(Menu).mock.calls[0]?.[0].entries ?? [];
+  expect(
+    entries.flatMap((entry) => ("run" in entry ? [entry.name] : [])),
+  ).toEqual([
+    "Preview game",
+    "Open in new tab",
+    "Open in background tab",
+    "Copy game",
+    "Copy row",
+  ]);
 });

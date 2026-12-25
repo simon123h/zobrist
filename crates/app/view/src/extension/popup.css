@@ -1,0 +1,59 @@
+@import "../design.css";
+@import "../themes.css";
+
+body {
+  width: 300px;
+  margin: 0;
+  background: var(--background-color);
+}
+main,
+section,
+form,
+label {
+  display: grid;
+  gap: 10px;
+}
+main {
+  padding: 16px;
+}
+h1 {
+  margin: 0;
+  font-size: var(--analysis-heading-size);
+  font-weight: var(--analysis-heading-weight);
+}
+p {
+  margin: 0;
+  color: var(--analysis-muted);
+}
+strong {
+  font-size: 15px;
+  font-weight: var(--analysis-heading-weight);
+  overflow-wrap: anywhere;
+}
+[role="alert"] {
+  color: var(--refusal-color);
+}
+input,
+button {
+  min-height: var(--entry-height);
+  box-sizing: border-box;
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--entry-corner-radius);
+  background: none;
+  padding: 0 10px;
+}
+.primary {
+  color: var(--current-move-color);
+  background: var(--analysis-accent);
+  border: 0;
+  font-weight: var(--analysis-heading-weight);
+}
+button:hover {
+  filter: brightness(1.08);
+}
+footer {
+  color: var(--analysis-muted);
+  font-size: 11px;
+}

@@ -98,7 +98,7 @@ impl HistoryFailure {
         io::Error::new(
             self.reason.kind(),
             format!(
-                "Could not {change}. The current bytes could not be kept in {}. {}{advice}",
+                "Could not {change}. The current state of the file could not be kept in {}. {}{advice}",
                 self.path.display(),
                 self.detail()
             ),

@@ -1,7 +1,20 @@
+mod activity;
 mod analyses;
 mod diagnostics;
+mod downloads;
 mod editor;
+#[cfg(unix)]
+mod engine;
+mod feedback;
+mod invitations;
+mod log;
+mod mail;
+mod plans;
+mod puzzles;
 mod reports;
+mod storage;
+mod tiers;
+mod training;
 mod workos;
 
 use std::fs;
@@ -150,6 +163,7 @@ async fn every_api_route_requires_one_valid_bearer_header() {
         "/api/me",
         "/api/collections/club/position?page=0",
         "/api/collections/club/games/1",
+        "/api/collections/club/download",
         &format!("/api/me?code={}", preview.alice),
     ] {
         let request = Request::get(uri).body(Body::empty()).unwrap();
@@ -181,11 +195,13 @@ async fn each_user_only_sees_and_opens_their_own_collections() {
     let preview = Preview::new();
     assert_eq!(
         preview.get("/api/me", &preview.alice, StatusCode::OK).await,
-        json!({"id":"alice","name":"Alice","collections":[{"id":"club","name":"Club games"}]})
+        json!({"id":"alice","name":"Alice","state":"active","storageBytes":1_073_741_824,
+            "usedBytes":0,"administrator":false,"tier":"free","collections":[{"id":"club","name":"Club games"}]})
     );
     assert_eq!(
         preview.get("/api/me", &preview.bob, StatusCode::OK).await,
-        json!({"id":"bob","name":"Bob","collections":[{"id":"archive","name":"Archive"}]})
+        json!({"id":"bob","name":"Bob","state":"active","storageBytes":1_073_741_824,
+            "usedBytes":0,"administrator":false,"tier":"free","collections":[{"id":"archive","name":"Archive"}]})
     );
     for (code, foreign) in [(&preview.alice, "archive"), (&preview.bob, "club")] {
         for resource in ["position", "games/1"] {
@@ -222,7 +238,8 @@ async fn optional_descriptions_are_shown_only_for_granted_collections() {
 
     assert_eq!(
         preview.get("/api/me", &preview.alice, StatusCode::OK).await,
-        json!({"id":"alice","name":"Alice","collections":[
+        json!({"id":"alice","name":"Alice","state":"active","storageBytes":1_073_741_824,
+            "usedBytes":0,"administrator":false,"tier":"free","collections":[
             {"id":"archive","name":"All Games"},
             {"id":"club","name":"Club & Amateur Games","description":"Games from club players."},
             {"id":"rating-gap","name":"Rating Disparity","description":"At least 300 Elo apart."}
@@ -230,7 +247,8 @@ async fn optional_descriptions_are_shown_only_for_granted_collections() {
     );
     assert_eq!(
         preview.get("/api/me", &preview.bob, StatusCode::OK).await,
-        json!({"id":"bob","name":"Bob","collections":[
+        json!({"id":"bob","name":"Bob","state":"active","storageBytes":1_073_741_824,
+            "usedBytes":0,"administrator":false,"tier":"free","collections":[
             {"id":"club","name":"Club & Amateur Games","description":"Games from club players."}
         ]})
     );
@@ -400,7 +418,14 @@ async fn only_the_index_and_built_assets_are_public() {
     fs::write(root.join("pieces/cburnett/wN.svg"), "knight").unwrap();
     fs::write(root.join("pieces/cburnett/other.svg"), "private").unwrap();
     fs::write(root.join("pieces/cburnett/LICENSE.txt"), "pieces").unwrap();
+    fs::create_dir(root.join("pieces/merida")).unwrap();
+    fs::write(root.join("pieces/merida/bQ.svg"), "queen").unwrap();
+    fs::write(root.join("pieces/merida/LICENSE.txt"), "merida").unwrap();
+    fs::create_dir(root.join("pieces/unknown")).unwrap();
+    fs::write(root.join("pieces/unknown/wN.svg"), "private").unwrap();
     fs::write(root.join("assets/inter-license.txt"), "font").unwrap();
+    fs::write(root.join("assets/stockfish-license.txt"), "engine").unwrap();
+    fs::write(root.join("assets/stockfish-19.wasm"), "wasm").unwrap();
     fs::write(root.join("assets/private.txt"), "private").unwrap();
     fs::write(root.join("index.html"), "page").unwrap();
     fs::write(root.join("assets/main-123.js"), "script").unwrap();
@@ -419,16 +444,30 @@ async fn only_the_index_and_built_assets_are_public() {
             "pieces",
             "text/plain; charset=utf-8",
         ),
+        ("/pieces/merida/bQ.svg", "queen", "image/svg+xml"),
+        (
+            "/pieces/merida/LICENSE.txt",
+            "merida",
+            "text/plain; charset=utf-8",
+        ),
         (
             "/assets/inter-license.txt",
             "font",
             "text/plain; charset=utf-8",
         ),
+        (
+            "/assets/stockfish-license.txt",
+            "engine",
+            "text/plain; charset=utf-8",
+        ),
+        ("/assets/stockfish-19.wasm", "wasm", "application/wasm"),
     ] {
         let request = Request::get(uri).body(Body::empty()).unwrap();
         let response = app.clone().oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], media);
+        let kept = response.headers().get(header::CACHE_CONTROL).cloned();
+        assert_eq!(kept.is_some(), media == "application/wasm");
         assert_eq!(to_bytes(response.into_body(), 100).await.unwrap(), content);
     }
     for uri in [
@@ -438,6 +477,7 @@ async fn only_the_index_and_built_assets_are_public() {
         "/assets/private.json",
         "/assets/private.txt",
         "/pieces/cburnett/other.svg",
+        "/pieces/unknown/wN.svg",
         "/assets/../hidden.js",
         "/assets/%2e%2e%2fhidden.js",
         "/assets/..%5chidden.js",

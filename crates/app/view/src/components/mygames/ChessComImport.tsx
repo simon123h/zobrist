@@ -5,15 +5,21 @@ import {
   useId,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { AccountRevision } from "../../component";
+import { AccountRevision, type PageApp } from "../../component";
 import { errorText } from "../../ipc";
 import {
   type ChessComChange,
   type ChessComJob,
+  cancelChessComImport,
+  chessComImport,
   chessComSource,
+  importChessComGames,
+  openImported,
 } from "./gameImports";
 import styles from "./MyGamesPage.module.css";
+import { OpenImported } from "./OpenImported";
 
 const {
   panel,
@@ -49,20 +55,17 @@ type PanelProps = {
   job: ChessComJob | null;
   start: (name: string, month: string) => void;
   cancel: () => void;
-  close: () => void;
 };
 
 function UsernameForm({
   disabled,
   problem,
   save,
-  close,
 }: {
   disabled: boolean;
   /** The id of the reason why the last name was refused. */
   problem: string | undefined;
   save: (name: string) => void;
-  close: () => void;
 }) {
   const [username, setUsername] = useState("");
   const name = username.trim();
@@ -92,11 +95,12 @@ function UsernameForm({
         </label>
       </div>
       <div className={actions}>
-        <button type="submit" className={action} disabled={disabled || !name}>
+        <button
+          type="submit"
+          className="actionButton mainButton"
+          disabled={disabled || !name}
+        >
           Save username
-        </button>
-        <button type="button" className={action} onClick={close}>
-          Close
         </button>
       </div>
     </form>
@@ -109,7 +113,6 @@ function MonthForm({
   job,
   start,
   cancel,
-  close,
 }: PanelProps & { name: string; changing: boolean }) {
   // The month of the last import stays chosen for a retry.
   const [year, setYear] = useState(job?.month.slice(0, 4) ?? "");
@@ -129,7 +132,7 @@ function MonthForm({
       }}
     >
       <p>
-        Choose one month. New games go to the collection of this username in
+        Choose one month. New games go to the database of this username in
         Files.
       </p>
       <div className={monthChoice}>
@@ -172,7 +175,7 @@ function MonthForm({
       <div className={actions}>
         <button
           type="submit"
-          className={action}
+          className="actionButton mainButton"
           disabled={!chosen || future || busy || changing}
         >
           Import games
@@ -187,15 +190,6 @@ function MonthForm({
             Cancel import
           </button>
         )}
-        {/* A running import keeps its Cancel button in view. */}
-        <button
-          type="button"
-          className={action}
-          disabled={busy}
-          onClick={close}
-        >
-          Close
-        </button>
       </div>
     </form>
   );
@@ -211,7 +205,7 @@ export function ChessComPanel({
   job,
   start,
   cancel,
-  close,
+  open,
 }: PanelProps & {
   ref?: Ref<HTMLElement>;
   source: Source | undefined;
@@ -221,6 +215,7 @@ export function ChessComPanel({
   refused: string;
   change: (change: ChessComChange) => void;
   retry: () => void;
+  open: (path: string) => void;
 }) {
   const problem = useId();
   const saved = source && "name" in source ? source.name : undefined;
@@ -262,7 +257,6 @@ export function ChessComPanel({
             job={report}
             start={start}
             cancel={cancel}
-            close={close}
           />
         </>
       ) : source && "error" in source ? (
@@ -274,9 +268,6 @@ export function ChessComPanel({
             <button type="button" className={action} onClick={retry}>
               Try again
             </button>
-            <button type="button" className={action} onClick={close}>
-              Close
-            </button>
           </div>
         </>
       ) : source ? (
@@ -286,7 +277,6 @@ export function ChessComPanel({
             disabled={changing}
             problem={refused ? problem : undefined}
             save={(name) => change({ type: "SaveChessComSource", name })}
-            close={close}
           />
           {refusedChange}
         </>
@@ -296,6 +286,7 @@ export function ChessComPanel({
           {report.message}
         </output>
       )}
+      {report?.path && <OpenImported path={report.path} open={open} />}
       <p className={note}>
         {saved
           ? "Removing the username keeps the games you already imported. "
@@ -307,11 +298,19 @@ export function ChessComPanel({
   );
 }
 
+/** The public games of one Chess.com name, a month at a time. */
 export function ChessComImport({
+  app,
   active,
-  onAccountChange,
-  ...props
-}: PanelProps & { active: boolean; onAccountChange: () => void }) {
+}: {
+  app: PageApp;
+  active: boolean;
+}) {
+  const job = useSyncExternalStore(
+    chessComImport.subscribe,
+    chessComImport.current,
+    chessComImport.current,
+  );
   const accounts = useContext(AccountRevision);
   const [source, setSource] = useState<Source>();
   const [reads, setReads] = useState(0);
@@ -362,13 +361,16 @@ export function ChessComImport({
       setRefused(errorText(cause));
     } finally {
       setChanging(false);
-      onAccountChange();
+      app.tell("accountsChanged", undefined);
     }
   }
 
   return (
     <ChessComPanel
-      {...props}
+      job={job}
+      start={(name, month) => void importChessComGames(name, month, app)}
+      cancel={() => void cancelChessComImport()}
+      open={(path) => openImported(path, app)}
       ref={section}
       source={source}
       changing={changing}

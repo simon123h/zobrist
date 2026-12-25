@@ -8,31 +8,44 @@ import {
 import { initial, write } from "@lichess-org/chessground/fen";
 import { renderResized, updateBounds } from "@lichess-org/chessground/render";
 import type { Key } from "@lichess-org/chessground/types";
-import { key2pos } from "@lichess-org/chessground/util";
 import "@lichess-org/chessground/assets/chessground.base.css";
 import "@lichess-org/chessground/assets/chessground.brown.css";
 import "./pieces.css";
 import {
   type MouseEvent as ReactMouseEvent,
   type TouchEvent as ReactTouchEvent,
-  use,
+  useCallback,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { CloseTile } from "../component";
 import { Menu, type MenuPoint } from "../controls/Menu";
+import type { ExercisePosition } from "../generated/ExercisePosition";
 import type { GamePicture } from "../generated/GamePicture";
+import type { GradedMove } from "../generated/GradedMove";
+import type { LineStep } from "../generated/LineStep";
 import type { MoveSquares } from "../generated/MoveSquares";
 import type { PositionFields } from "../generated/PositionFields";
 import type { ShapeColor } from "../generated/ShapeColor";
 import type { Side } from "../generated/Side";
 import styles from "./Board.module.css";
+import { useOwnBoard } from "./ownBoard";
+import { Position } from "./Position";
 import { PromotionChooser } from "./PromotionChooser";
 import type { PositionSetup } from "./positionSetup";
+import { SquareMarks } from "./SquareMarks";
 import type { Move, Shapes } from "./tabs";
 
-const { board, framedBoard, ground, repertoireHint } = styles;
+const { board, framedBoard, ground, linePreview, rated } = styles;
+
+/** What the board knows about the moves of its pieces. */
+export type MoveMarks = {
+  repertoire: MoveSquares[];
+  graded: GradedMove[];
+  /** Shows the grade of a repertoire move too. The player chose that move already. */
+  rateRepertoire: boolean;
+};
 
 function useChessground() {
   const api = useRef<Api>(null);
@@ -76,18 +89,20 @@ function drawShapes({ squares, arrows }: Shapes): DrawShape[] {
   ];
 }
 
-export function ReadOnlyBoard({
-  fen,
-  bottomSide,
-  lastMove,
-  framed,
-}: {
+type ReadOnlyPosition = {
   fen: string;
   bottomSide: Side;
   lastMove?: MoveSquares | null;
   /** Puts the board in a frame that carries the coordinates, with these drawings on it. */
   framed?: Shapes;
-}) {
+};
+
+function ReadOnlyGround({
+  fen,
+  bottomSide,
+  lastMove,
+  framed,
+}: ReadOnlyPosition) {
   const element = useRef<HTMLElement>(null);
   const view = useChessground();
   useLayoutEffect(() => {
@@ -114,8 +129,27 @@ export function ReadOnlyBoard({
     }
   }, [fen, bottomSide, lastMove, framed, view]);
   return (
+    <section ref={element} className={ground} aria-label="Preview board" />
+  );
+}
+
+export function ReadOnlyBoard(position: ReadOnlyPosition) {
+  const { fen, bottomSide, lastMove, framed } = position;
+  return (
     <div className={framed ? framedBoard : board}>
-      <section ref={element} className={ground} aria-label="Preview board" />
+      {useOwnBoard() ? (
+        <section className={ground} aria-label="Preview board">
+          <Position
+            fen={fen}
+            bottomSide={bottomSide}
+            lastMove={lastMove ?? null}
+            drawn={framed}
+            framed={framed !== undefined}
+          />
+        </section>
+      ) : (
+        <ReadOnlyGround {...position} />
+      )}
     </div>
   );
 }
@@ -133,16 +167,35 @@ export function presetFields(preset: "start" | "empty"): PositionFields {
   };
 }
 
+/** The part of a game that the board draws. */
+type BoardPicture = Shapes &
+  Pick<
+    GamePicture,
+    "revision" | "fen" | "turn" | "inCheck" | "legalMoves" | "lastMove"
+  >;
+
 type Props = {
-  picture: GamePicture;
-  repertoire: MoveSquares[] | undefined;
+  picture: BoardPicture;
+  /** Covers the board with another position while the player looks at it. */
+  preview?: LineStep | undefined;
+  /** Marks the repertoire squares of the piece under the pointer and every rated square of a held one. */
+  marks?: MoveMarks | undefined;
+  /** Hears each movement of the pointer over the squares. */
+  onReach?: () => void;
   bottomSide: Side;
   focused: boolean;
   inert: boolean;
   onFlip: () => void;
   onAppearance?: () => void;
-  /** Offers the menu of the board also where no tile holds the board. */
-  menuWithoutTile?: boolean;
+  /** Offers a menu on a right click. The board of an exercise has none. */
+  offersMenu?: boolean;
+  /**
+   * The moves that the player made and the picture does not have yet, in order. The board shows
+   * them on the picture and takes further moves, although nobody knows yet if they are legal.
+   * When the first one turns out to be a promotion without a piece, the board asks for it and
+   * passes the whole move to `onMove`, or drops the moves when the player cancels.
+   */
+  ahead?: { moves: readonly Move[]; drop: () => void };
   onMove: (move: Move) => void;
   setup?:
     | {
@@ -180,84 +233,98 @@ function shapesOfBoard(drawn: readonly DrawShape[]): Shapes {
   return shapes;
 }
 
+/** Plays the moves on the board and lets the player choose the next one like a premove. */
+function showAhead(api: Api, moves: readonly Move[], turn: Side) {
+  const other = turn === "white" ? "black" : "white";
+  const { selected } = api.state;
+  for (const { from, to, promotion } of moves) {
+    const piece = api.state.pieces.get(from as Key);
+    api.move(from as Key, to as Key);
+    if (piece && promotion)
+      api.setPieces(new Map([[to as Key, { ...piece, role: promotion }]]));
+  }
+  // Chessground drops the choice of a piece when a move ends on its square. The player may have
+  // chosen a piece that one of these moves brought there.
+  if (selected) api.state.selected = selected;
+  const moved = moves.length % 2 ? turn : other;
+  api.set({
+    turnColor: moved,
+    movable: { color: moved === turn ? other : turn },
+    animation: { enabled: true },
+  });
+}
+
 export function Board({
   picture,
-  repertoire,
+  preview,
+  marks,
+  onReach,
   bottomSide,
   focused,
   inert,
   onFlip,
   onAppearance,
-  menuWithoutTile = false,
+  offersMenu = false,
+  ahead,
   onMove,
   onShapes,
   setup,
 }: Props) {
-  const closeTile = use(CloseTile);
-  const offersMenu = menuWithoutTile || closeTile !== undefined;
   const [menu, setMenu] = useState<{
     point: MenuPoint;
-    picture: GamePicture;
+    picture: BoardPicture;
   } | null>(null);
   const drawing = useRef<
     { requested: boolean; selected: Key | undefined } | "drawn" | undefined
   >(undefined);
   const groundElement = useRef<HTMLElement>(null);
   const groundApi = useChessground();
-  const [candidate, setCandidate] = useState<{ from: Key; to: Key }>();
   const [promotionInPicture, setPromotionInPicture] = useState<{
-    picture: GamePicture;
+    picture: BoardPicture;
     squares: MoveSquares;
   } | null>(null);
-  const waitingPromotion =
-    setup === undefined && promotionInPicture?.picture === picture
-      ? promotionInPicture.squares
-      : null;
+  const first = ahead?.moves[0];
+  const promotionAhead =
+    first?.promotion === null &&
+    picture.legalMoves.some(
+      ({ from, to, promotion }) =>
+        promotion && from === first.from && to === first.to,
+    );
+  let waitingPromotion: MoveSquares | null = null;
+  if (promotionAhead) waitingPromotion = first;
+  else if (setup === undefined && promotionInPicture?.picture === picture)
+    waitingPromotion = promotionInPicture.squares;
 
-  const watching = !!repertoire && !waitingPromotion;
+  const watching = !!marks && !setup && !waitingPromotion;
+  const [held, setHeld] = useState<Key>();
+  const [pointed, setPointed] = useState<Key>();
   useLayoutEffect(() => {
     const element = groundElement.current;
     if (!watching || !element) return;
     const events = new AbortController();
     const { signal } = events;
-    const clear = () => setCandidate(undefined);
-    const hover = (event: MouseEvent | TouchEvent) => {
-      const api = groundApi.current;
-      const from = api?.state.selected;
-      const point = "touches" in event ? event.touches[0] : event;
-      if (!api || !from || !point || api.state.drawable.current) return clear();
-      const to = api.getKeyAtDomPos([point.clientX, point.clientY]);
-      if (!to || to === from) return clear();
-      setCandidate((current) =>
-        current?.from === from && current.to === to ? current : { from, to },
-      );
-    };
-    element.addEventListener("mousemove", hover, { signal });
-    element.addEventListener("touchmove", hover, { signal });
-    for (const event of [
-      "mousedown",
-      "mouseleave",
-      "touchstart",
-      "touchcancel",
-      "pointercancel",
-    ]) {
-      element.addEventListener(event, clear, { signal });
-    }
-    document.addEventListener("mouseup", clear, { signal });
-    document.addEventListener("touchend", clear, { signal });
-    document.addEventListener(
-      "keydown",
-      (event) => {
-        if (event.key === "Escape") clear();
-      },
+    const read = () => setHeld(groundApi.current?.state.selected);
+    read();
+    // Chessground listens on its board and on the document, so these listeners come after it.
+    element.addEventListener("mousedown", read, { signal });
+    element.addEventListener("touchstart", read, { signal });
+    window.addEventListener("mouseup", read, { signal });
+    window.addEventListener("touchend", read, { signal });
+    element.addEventListener(
+      "mousemove",
+      ({ clientX, clientY }) =>
+        setPointed(groundApi.current?.getKeyAtDomPos([clientX, clientY])),
       { signal },
     );
-    window.addEventListener("blur", clear, { signal });
+    element.addEventListener("mouseleave", () => setPointed(undefined), {
+      signal,
+    });
     return () => {
       events.abort();
-      clear();
+      setHeld(undefined);
+      setPointed(undefined);
     };
-  }, [watching, picture.revision, bottomSide, groundApi]);
+  }, [watching, picture.revision, groundApi]);
 
   function preparePress(event: ReactMouseEvent | ReactTouchEvent) {
     const api = groundApi.current;
@@ -284,6 +351,20 @@ export function Board({
   useLayoutEffect(() => {
     if (groundApi.current) cancelDrawing(groundApi.current.state);
   }, [picture.revision, bottomSide, groundApi]);
+
+  const playLegal = useCallback(
+    (from: string, to: string) => {
+      const played = picture.legalMoves.find(
+        (legal) => legal.from === from && legal.to === to,
+      );
+      if (played?.promotion) {
+        setPromotionInPicture({ picture, squares: { from, to } });
+      } else {
+        onMove({ from, to, promotion: null });
+      }
+    },
+    [picture, onMove],
+  );
 
   useLayoutEffect(() => {
     if (groundElement.current === null) {
@@ -316,18 +397,7 @@ export function Board({
           free: false,
           color: picture.turn,
           dests: targets,
-          events: {
-            after: (from, to) => {
-              const played = picture.legalMoves.find(
-                (legal) => legal.from === from && legal.to === to,
-              );
-              if (played?.promotion) {
-                setPromotionInPicture({ picture, squares: { from, to } });
-              } else {
-                onMove({ from, to, promotion: null });
-              }
-            },
-          },
+          events: ahead ? {} : { after: playLegal },
         },
         drawable: {
           enabled: true,
@@ -336,6 +406,16 @@ export function Board({
           shapes: drawShapes(picture),
           onChange: (drawnShapes) => onShapes(shapesOfBoard(drawnShapes)),
         },
+        ...(ahead && {
+          // The moves ahead stood on the board before, so they must not glide there again.
+          animation: { enabled: ahead.moves.length === 0 },
+          premovable: {
+            enabled: ahead.moves.length > 0 && waitingPromotion === null,
+            // A click on another piece of the same side chooses that piece.
+            additionalPremoveRequirements: ({ friendlies, dest }) =>
+              !friendlies.has(dest.key),
+          },
+        }),
       };
     } else {
       const { position } = setup.draft;
@@ -378,6 +458,8 @@ export function Board({
     } else {
       groundApi.current.set(drawn);
     }
+    if (ahead?.moves.length)
+      showAhead(groundApi.current, ahead.moves, picture.turn);
     const tool = setup?.draft.tool;
     if (!setup || !tool) {
       return;
@@ -425,40 +507,67 @@ export function Board({
     picture,
     bottomSide,
     waitingPromotion,
-    onMove,
+    ahead,
+    playLegal,
     onShapes,
     setup,
     groundApi,
   ]);
 
-  let hint = null;
-  if (
-    candidate &&
-    repertoire?.some(
-      ({ from, to }) => from === candidate.from && to === candidate.to,
-    )
-  ) {
-    const [file, rank] = key2pos(candidate.to);
-    const white = bottomSide === "white";
-    hint = (
-      <span
-        className={repertoireHint}
-        aria-hidden="true"
-        data-repertoire-hint={candidate.to}
-        style={{
-          left: `${(white ? file : 7 - file) * 12.5}%`,
-          top: `${(white ? 7 - rank : rank) * 12.5}%`,
-        }}
-      />
-    );
+  // Chessground reports a move with a timer, and a busy browser handles the next clicks before it.
+  // They would then meet a board without the move. So this looks for the move right after the
+  // event, and the new picture is drawn before the browser takes the next one.
+  useLayoutEffect(() => {
+    if (!ahead) return;
+    const events = new AbortController();
+    const take = () => {
+      const api = groundApi.current;
+      if (!api) return;
+      const { premovable, movable, lastMove } = api.state;
+      const [played, target] = lastMove ?? [];
+      if (premovable.current) {
+        const [from, to] = premovable.current;
+        api.cancelPremove();
+        onMove({ from, to, promotion: null });
+      } else if (!movable.dests && played && target) {
+        // Only a move of the player leaves the board without targets.
+        api.set({ movable: { dests: new Map() } });
+        playLegal(played, target);
+      }
+    };
+    for (const event of ["mousedown", "mouseup", "touchstart", "touchend"])
+      window.addEventListener(event, take, { signal: events.signal });
+    return () => events.abort();
+  }, [ahead, playLegal, onMove, groundApi]);
+
+  const marked = [];
+  const origin = watching ? (held ?? pointed) : undefined;
+  const targets = new Set(
+    picture.legalMoves
+      .filter(({ from }) => from === origin)
+      .map(({ to }) => to),
+  );
+  for (const square of targets) {
+    const same = ({ from, to }: MoveSquares) =>
+      from === origin && to === square;
+    const repertoire = !!marks?.repertoire.some(same);
+    const grade =
+      !held || (repertoire && !marks?.rateRepertoire)
+        ? undefined
+        : marks?.graded.find(same)?.grade;
+    if (grade || repertoire) marked.push({ square, grade, repertoire });
   }
+  const everyMoveRated =
+    marked.some(({ grade }) => grade) && marked.length === targets.size;
 
   return (
-    <div className={board} inert={inert}>
+    <div className={everyMoveRated ? `${board} ${rated}` : board} inert={inert}>
       <section
         ref={groundElement}
         className={ground}
         aria-label="Chessboard"
+        onPointerDown={onReach}
+        onPointerMove={onReach}
         onTouchStartCapture={preparePress}
         onMouseDownCapture={(event) => {
           preparePress(event);
@@ -514,7 +623,16 @@ export function Board({
             });
         }}
       />
-      {hint}
+      <SquareMarks bottomSide={bottomSide} marks={marked} />
+      {preview && (
+        <div className={linePreview}>
+          <ReadOnlyBoard
+            fen={preview.fen}
+            lastMove={preview.lastMove}
+            bottomSide={bottomSide}
+          />
+        </div>
+      )}
       {menu && offersMenu && !setup && menu.picture === picture && (
         <Menu
           name="Board tools"
@@ -539,12 +657,6 @@ export function Board({
                   },
                 ]
               : []),
-            ...(closeTile
-              ? [
-                  { separator: "tile" },
-                  { name: "Close tile", disabled: false, run: closeTile },
-                ]
-              : []),
           ]}
           onClose={() => setMenu(null)}
         />
@@ -559,9 +671,40 @@ export function Board({
             setPromotionInPicture(null);
             onMove({ ...waitingPromotion, promotion });
           }}
-          onCancel={() => setPromotionInPicture(null)}
+          onCancel={() => {
+            setPromotionInPicture(null);
+            if (promotionAhead) ahead?.drop();
+          }}
         />
       )}
     </div>
+  );
+}
+
+/** The board of a position that belongs to no open game, so nothing drawn on it is kept. */
+export function MoveBoard({
+  position,
+  bottomSide,
+  onMove,
+}: {
+  position: ExercisePosition;
+  bottomSide: Side;
+  onMove: (move: Move) => void;
+}) {
+  const picture = useMemo(
+    () => ({ ...position, revision: 0, squares: [], arrows: [] }),
+    [position],
+  );
+  const ignore = useCallback(() => {}, []);
+  return (
+    <Board
+      picture={picture}
+      bottomSide={bottomSide}
+      focused
+      inert={false}
+      onFlip={ignore}
+      onMove={onMove}
+      onShapes={ignore}
+    />
   );
 }

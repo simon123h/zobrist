@@ -5,6 +5,7 @@ import type { GamePicture } from "../generated/GamePicture";
 import type { NotationMove } from "../generated/NotationMove";
 import { answersOnTheirWay, ask, finishRequests, prepareToClose } from "../ipc";
 import { boardSession } from "./boardSession";
+import type { Opponent } from "./EnginePlay";
 import { continuations, placeToAskFor } from "./moveNavigation";
 import { PositionPanel } from "./PositionPanel";
 import {
@@ -14,18 +15,22 @@ import {
   browseGames,
   type Change,
   canGoBack,
+  canSave,
   closeOrAsk,
   closeTab,
   documentKey,
   focusOf,
   gameOf,
+  lastBoard,
   openTab,
+  receivingBoards,
   refusedSaveLine,
   reopenRecent,
   type Shown,
   save,
   setTag,
   stripOf,
+  type Tab,
   tabName,
   toolForKey,
 } from "./tabs";
@@ -63,6 +68,20 @@ function tabState(atStart: Shown) {
   };
 }
 
+test("a line to prepare opens with the asked side at the bottom", () => {
+  const { change, shown } = tabState({
+    tabs: [],
+    shownTab: undefined,
+    page: "Home",
+  });
+  change({ type: "openTab", game: 1, picture, bottomSide: "black" });
+  change({ type: "openTab", game: 2, picture });
+  expect(shown().tabs.map(({ bottomSide }) => bottomSide)).toEqual([
+    "black",
+    "white",
+  ]);
+});
+
 test("repertoire hints stay on their board when switching tabs and browsing games", () => {
   const { change, shown } = tabState({
     tabs: [],
@@ -70,15 +89,16 @@ test("repertoire hints stay on their board when switching tabs and browsing game
     page: "Home",
   });
   change({ type: "openTab", game: 1, picture });
-  expect(shown().tabs[0]?.repertoireHints).toBeFalsy();
-  change({ type: "toggleRepertoireHints", game: 1 });
+  expect(shown().tabs[0]?.repertoireHints).toBeUndefined();
+  change({ type: "setRepertoireHints", game: 1, shown: true });
   change({ type: "openTab", game: 2, picture });
-  expect(shown().tabs[1]?.repertoireHints).toBeFalsy();
+  expect(shown().tabs[1]?.repertoireHints).toBeUndefined();
   change({ type: "showTab", game: 1 });
   change({ type: "turnBoard", game: 1 });
   change({ type: "openTab", game: 3, picture: pictureAfterE4, replace: 1 });
   expect(shown().tabs[0]?.repertoireHints).toBe(true);
-  change({ type: "toggleRepertoireHints", game: 3 });
+  change({ type: "setRepertoireHints", game: 3, shown: false });
+  change({ type: "openTab", game: 4, picture, replace: 3 });
   expect(shown().tabs[0]?.repertoireHints).toBe(false);
 });
 
@@ -581,7 +601,7 @@ test("browsing keeps its half and a new game opens on its own", () => {
   change({ type: "showTab", game: 1 });
   change({ type: "pairWith", key: { board: 2 } });
   change({ type: "resizePair", key: { board: 1 }, share: 40 });
-  change({ type: "toggleRepertoireHints", game: 1 });
+  change({ type: "setRepertoireHints", game: 1, shown: true });
   change({ type: "openTab", game: 4, picture: pictureAfterE4, replace: 1 });
   expect(shown().tabs[0]?.repertoireHints).toBe(true);
   expect(shown().pairs).toEqual([
@@ -594,7 +614,7 @@ test("browsing keeps its half and a new game opens on its own", () => {
   expect(activePair(shown())).toBeUndefined();
   expect(shown().shownTab).toBe(5);
   expect(shown().tabs.map(({ game }) => game)).toEqual([4, 2, 3, 5]);
-  expect(shown().tabs[3]?.repertoireHints).toBeFalsy();
+  expect(shown().tabs[3]?.repertoireHints).toBeUndefined();
   change({ type: "showTab", game: 4 });
   expect(activePair(shown())).toEqual({
     left: { board: 4 },
@@ -827,28 +847,28 @@ test("the icon bar keeps one preview however many pages the player visits", () =
   expect(stripOf(shown())).toEqual([{ page: 1 }, { board: 1 }]);
 });
 
-test("Assistant and User take turns in the one preview, and Assistant returns after a visit to the board", () => {
+test("Feedback and User take turns in the one preview, and Feedback returns after a visit to the board", () => {
   const { change, shown } = tabState({
     tabs: [],
     shownTab: undefined,
     page: "Home",
   });
   change({ type: "openTab", game: 1, picture });
-  change({ type: "showPage", page: "Assistant" });
-  expect(shown().pages).toEqual([{ id: 1, page: "Assistant" }]);
-  expect(shown().page).toBe("Assistant");
+  change({ type: "showPage", page: "Feedback" });
+  expect(shown().pages).toEqual([{ id: 1, page: "Feedback" }]);
+  expect(shown().page).toBe("Feedback");
   change({ type: "showPage", page: "User" });
   expect(shown().pages).toEqual([{ id: 1, page: "User" }]);
   expect(shown().page).toBe("User");
-  change({ type: "showPage", page: "Assistant" });
-  expect(shown().pages).toEqual([{ id: 1, page: "Assistant" }]);
-  expect(shown().page).toBe("Assistant");
+  change({ type: "showPage", page: "Feedback" });
+  expect(shown().pages).toEqual([{ id: 1, page: "Feedback" }]);
+  expect(shown().page).toBe("Feedback");
   expect(shown().preview).toBe(1);
   expect(focusOf(shown())).toEqual({ page: 1 });
   change({ type: "showTab", game: 1 });
   expect(focusOf(shown())).toEqual({ board: 1 });
-  change({ type: "showPage", page: "Assistant" });
-  expect(shown().pages).toEqual([{ id: 1, page: "Assistant" }]);
+  change({ type: "showPage", page: "Feedback" });
+  expect(shown().pages).toEqual([{ id: 1, page: "Feedback" }]);
   expect(focusOf(shown())).toEqual({ page: 1 });
   expect(stripOf(shown())).toEqual([{ page: 1 }, { board: 1 }]);
 });
@@ -1411,11 +1431,17 @@ test("a pasted game that finishes on the other board opens in the background", a
   vi.mocked(ask).mockResolvedValueOnce({
     type: "OpenPgnText",
     opened: { game: 3, picture: pictureAfterE4, problem: null },
+    further: 1,
   });
   const parsed = open();
   change({ type: "showTab", game: 2 });
   await parsed;
   expect(shown().shownTab).toBe(2);
+  expect(shown().tabs[2]?.pasted).toEqual({
+    kind: "Offered",
+    text: "1. e4 *",
+    games: 2,
+  });
   expect(shown().pairs).toEqual([
     { left: { board: 1 }, right: { board: 2 }, share: 50 },
   ]);
@@ -1701,6 +1727,22 @@ test("a burst of edits asks for one checkpoint and an idle board asks for none",
     expect(vi.mocked(ask).mock.calls).toEqual([
       [{ type: "SetComment", game: 7, text: "Final move" }],
       [{ type: "CheckpointBoards", boards: [7], selected: 7 }],
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the sample game of the guided tour never comes back after a restart", async () => {
+  vi.useFakeTimers();
+  try {
+    const { change, session } = sessionWindow();
+    change({ type: "openTab", game: 8, picture, sample: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await session.quit(new AbortController().signal, () => {});
+    expect(vi.mocked(ask).mock.calls).toEqual([
+      [{ type: "CloseGame", game: 8 }],
+      [{ type: "QuitWithBoards", boards: [7], selected: null }],
     ]);
   } finally {
     vi.useRealTimers();
@@ -2269,6 +2311,7 @@ test("a game opens in a tab, and a game that is open already gets no second tab"
     ],
     page: "Files",
     shownTab: 3,
+    usedBoards: [7],
   });
 });
 
@@ -2509,6 +2552,39 @@ test("a confirmed database copy appends once, with the accepted revision and no 
   ]);
   expect(tabNow(7)?.picture).toBe(appended);
   expect(tabNow(7)?.gameData).toBe("closed");
+});
+
+test("Save writes a changed game back into its database, and only Save as new game asks", async () => {
+  const database = "/games/Mine.zobrist";
+  const saved = {
+    ...emptyWithoutFile,
+    canSaveCopy: true,
+    database,
+    databaseNumber: 2,
+  };
+  const { change, tabNow } = oneTab(saved);
+  expect(canSave(saved, "Save")).toBe(false);
+  expect(canSave(saved, "SaveAsNewGame")).toBe(true);
+  expect(await save(7, "Save", undefined, tabNow, change)).toBe(false);
+  expect(tabNow(7)?.gameData).toBe("closed");
+
+  change({
+    type: "drawPicture",
+    game: 7,
+    picture: { ...saved, unsaved: true },
+  });
+  vi.mocked(ask).mockResolvedValueOnce({
+    type: "SaveGame",
+    answer: { type: "Saved", picture: saved },
+  });
+  expect(await save(7, "Save", undefined, tabNow, change)).toBe(true);
+  expect(vi.mocked(ask).mock.calls).toEqual([[{ type: "SaveGame", game: 7 }]]);
+  expect(tabNow(7)?.picture).toBe(saved);
+  expect(tabNow(7)?.gameData).toBe("closed");
+
+  await save(7, "SaveAsNewGame", undefined, tabNow, change);
+  expect(tabNow(7)?.gameData).toBe("openToSave");
+  expect(ask).toHaveBeenCalledTimes(1);
 });
 
 test("Save as new game asks for a destination and writes only the chosen file", async () => {
@@ -3115,6 +3191,7 @@ test.each([
   vi.mocked(ask).mockResolvedValueOnce({
     type: "OpenPgnText",
     opened: { game: 2, picture, problem: null },
+    further: 0,
   });
   await submit();
   expect(ask).toHaveBeenCalledWith({ type: "OpenPgnText", text });
@@ -3144,6 +3221,7 @@ test("a failed PGN keeps the draft and discards the partial board", async () => 
   vi.mocked(ask).mockResolvedValueOnce({
     type: "OpenPgnText",
     opened: { game: 2, picture, problem: "illegal move Ke3, 2 moves kept" },
+    further: 0,
   });
   await submit();
   expect(ask).toHaveBeenLastCalledWith({ type: "CloseGame", game: 2 });
@@ -3208,4 +3286,60 @@ test("recent games reuse unsaved boards but do not follow a Save as copy", async
     number: 2,
   });
   expect(shown().shownTab).toBe(5);
+});
+
+test("Files continues the board used last and passes over one without a move", () => {
+  const board = (game: number, notation: NotationMove[] = [move("e4", [0])]) =>
+    ({ game, picture: { ...picture, notation } }) as Tab;
+  const shown = {
+    tabs: [board(1), board(2), board(3, [])],
+    page: "Home",
+    shownTab: undefined,
+  } as const;
+  const view = tabState(shown);
+  view.change({ type: "showTab", game: 1 });
+  view.change({ type: "showTab", game: 3 });
+  view.change({ type: "openDocument", document: lesson });
+  view.change({ type: "showPage", page: "Home" });
+  expect(lastBoard(view.shown())?.game).toBe(1);
+  expect(lastBoard({ ...shown, shownTab: 2 })).toBe(shown.tabs[1]);
+  // After a restart no board has been left yet.
+  expect(lastBoard(shown)).toBe(shown.tabs[1]);
+  expect(lastBoard({ ...shown, tabs: [board(3, [])] })).toBeUndefined();
+});
+
+test("a list offers the board used last first and leaves out a busy one", () => {
+  const board = (game: number, white: string, more: Partial<Tab> = {}) =>
+    ({
+      game,
+      picture: {
+        ...picture,
+        tags: [
+          { name: "White", value: white },
+          { name: "Black", value: "Ben" },
+        ],
+      },
+      ...more,
+    }) as Tab;
+  const shown: Shown = {
+    tabs: [
+      board(1, "Ada"),
+      board(2, "Cora"),
+      board(3, "Ada"),
+      board(4, "Dan", { panel: { type: "openingSetup" } }),
+      board(5, "Eve", {
+        opponent: { state: { type: "playing" } } as Opponent,
+      }),
+    ],
+    page: "Home",
+    shownTab: undefined,
+    usedBoards: [4, 2],
+  };
+  expect(
+    receivingBoards(shown).map(({ tab, name }) => [tab.game, name]),
+  ).toEqual([
+    [2, "Cora - Ben"],
+    [3, "Ada - Ben (2)"],
+    [1, "Ada - Ben"],
+  ]);
 });

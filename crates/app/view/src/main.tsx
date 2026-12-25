@@ -3,9 +3,9 @@ import "./design.css";
 import "./themes.css";
 import { StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
-import { ReadOnlyBoard } from "./board/Board";
+import { MoveBoard, ReadOnlyBoard } from "./board/Board";
 import { BoardSettingsProvider } from "./board/BoardSettings";
-import { PreviewBoard } from "./component";
+import { ExerciseBoard, PreviewBoard } from "./component";
 import { Frame } from "./frame/Frame";
 import { startTheme } from "./frame/Theme";
 
@@ -19,7 +19,9 @@ createRoot(root).render(
     <Suspense>
       <BoardSettingsProvider>
         <PreviewBoard value={ReadOnlyBoard}>
-          <Frame />
+          <ExerciseBoard value={MoveBoard}>
+            <Frame />
+          </ExerciseBoard>
         </PreviewBoard>
       </BoardSettingsProvider>
     </Suspense>

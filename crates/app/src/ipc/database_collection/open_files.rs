@@ -120,7 +120,7 @@ fn open_revision(path: &Path, rank: usize) -> io::Result<(Database, Revision)> {
     let (current, _) = Revision::read(path)?;
     if current != revision {
         return Err(io::Error::other(
-            "The collection changed while it was being opened. Please retry.",
+            "The database changed while it was being opened. Please retry.",
         ));
     }
     *file = Some(Opened {
@@ -141,7 +141,7 @@ pub(in crate::ipc) fn with_position_source(
         Ok(matches)
     } else {
         Err(io::Error::other(
-            "The collection changed during the search. Please retry.",
+            "The database changed during the search. Please retry.",
         ))
     }
 }
@@ -219,7 +219,7 @@ mod tests {
         fs::remove_dir_all(root)?;
         assert_eq!(
             result.unwrap_err().to_string(),
-            "The collection changed during the search. Please retry."
+            "The database changed during the search. Please retry."
         );
         Ok(())
     }

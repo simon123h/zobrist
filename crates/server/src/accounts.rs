@@ -11,14 +11,22 @@ use sha2::{Digest, Sha256};
 use zobrist_store::Database;
 
 use crate::origin::Origin;
-use crate::workos::{NONCE, WorkOs};
+use crate::storage::{Limits, SignUp, Storage};
+use crate::workos::{NONCE, WorkOs, account_id, provider_id};
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
     collections: Vec<CollectionConfig>,
     users: Vec<UserConfig>,
     workos: Option<WorkOsConfig>,
+    #[serde(default)]
+    sign_up: SignUp,
+    #[serde(default)]
+    storage: Limits,
+    /// Whether players can agree to share what they use.
+    #[serde(default)]
+    activity: bool,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +35,9 @@ struct WorkOsConfig {
     client_id: String,
     #[serde(default)]
     collections: Vec<String>,
+    /// `WorkOS` user IDs.
+    #[serde(default)]
+    administrators: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -45,14 +56,18 @@ struct UserConfig {
     name: String,
     code_sha256: String,
     collections: Vec<String>,
+    #[serde(default)]
+    administrator: bool,
 }
 
 pub(super) struct Accounts {
     codes: Vec<([u8; 32], User)>,
     pub(super) workos: Option<Arc<WorkOs>>,
+    pub(super) storage: Storage,
+    pub(super) activity: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 pub(super) struct User {
     pub(super) id: String,
     pub(super) name: String,
@@ -116,6 +131,7 @@ impl Accounts {
         let mut codes = Vec::new();
         let mut ids = HashSet::new();
         let mut hashes = HashSet::new();
+        let mut administrators = HashSet::new();
         for user in config.users {
             if !valid_id(&user.id) || !ids.insert(user.id.to_ascii_lowercase()) {
                 return Err("Invalid or duplicate user ID.".into());
@@ -126,6 +142,9 @@ impl Accounts {
             if !hashes.insert(hash) {
                 return Err("Duplicate access code hash.".into());
             }
+            if user.administrator {
+                administrators.insert(user.id.clone());
+            }
             codes.push((
                 hash,
                 User {
@@ -135,7 +154,8 @@ impl Accounts {
                 },
             ));
         }
-        let workos = if let Some(settings) = config.workos {
+        let workos = config.workos;
+        if let Some(settings) = &workos {
             if !settings
                 .client_id
                 .strip_prefix("client_")
@@ -143,15 +163,39 @@ impl Accounts {
             {
                 return Err("Invalid WorkOS client ID.".into());
             }
-            Some(Arc::new(WorkOs::new(
-                settings.client_id,
-                grants(settings.collections)?,
-                origin,
-            )))
-        } else {
-            None
-        };
-        Ok(Self { codes, workos })
+            for user in &settings.administrators {
+                if !provider_id(user, "user_") {
+                    return Err("Invalid WorkOS user ID.".into());
+                }
+                administrators.insert(account_id(&settings.client_id, user));
+            }
+        }
+        let storage = Storage::open(
+            path.with_added_extension("analyses"),
+            config.storage,
+            config.sign_up,
+            administrators,
+        )?;
+        for (_, user) in &codes {
+            storage.grant(&user.id, &user.name)?;
+        }
+        let workos = workos
+            .map(|settings| {
+                let workos = WorkOs::new(
+                    settings.client_id,
+                    grants(settings.collections)?,
+                    origin,
+                    storage.clone(),
+                );
+                workos.map(Arc::new).ok_or("Cannot create a sign-in key.")
+            })
+            .transpose()?;
+        Ok(Self {
+            codes,
+            workos,
+            storage,
+            activity: config.activity,
+        })
     }
 
     pub(super) fn identify(&self, headers: &HeaderMap) -> Option<User> {

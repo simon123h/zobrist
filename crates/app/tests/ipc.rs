@@ -97,6 +97,7 @@ fn start_picture() -> Value {
 fn after_e4() -> Value {
     json!({
         "revision": 1, "editRevision": 1, "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "opening": {"code": "B00", "name": "King's Pawn Game"},
         "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (32 on the board).",
         "turn": "black", "inCheck": false,
         "legalMoves": legal_moves("a7a5 a7a6 b7b5 b7b6 b8a6 b8c6 c7c5 c7c6 d7d5 d7d6
@@ -127,6 +128,7 @@ fn after_c5_in_variation() -> Value {
     ]);
     json!({
         "revision": 4, "editRevision": 3, "fen": "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        "opening": {"code": "B20", "name": "Sicilian Defense"},
         "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (32 on the board).",
         "turn": "white", "inCheck": false,
         "legalMoves": legal_moves("a2a3 a2a4 b1a3 b1c3 b2b3 b2b4 c2c3 c2c4 d1e2 d1f3 d1g4 d1h5 d2d3 d2d4
@@ -520,6 +522,7 @@ fn the_board_offers_one_promotion_and_the_player_chooses_the_piece() -> serde_js
     let mut games = Games::default();
     let ready = json!({"type": "PlayMove", "picture": {
         "revision": 8, "editRevision": 8, "fen": "rnbqkbnr/1ppppp1P/8/p7/8/8/PPPPPPP1/RNBQKBNR w KQkq - 0 5",
+        "opening": {"code": "A00", "name": "Kádas Opening: Schneider Gambit"},
         "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (30 on the board).",
         "turn": "white", "inCheck": false,
         "legalMoves": legal_moves("a2a3 a2a4 b1a3 b1c3 b2b3 b2b4 c2c3 c2c4 d2d3 d2d4 e2e3 e2e4
@@ -540,6 +543,7 @@ fn the_board_offers_one_promotion_and_the_player_chooses_the_piece() -> serde_js
         play(&mut games, "h7g8", Some("knight"))?,
         json!({"type": "PlayMove", "picture": {
             "revision": 9, "editRevision": 9, "fen": "rnbqkbNr/1ppppp2/8/p7/8/8/PPPPPPP1/RNBQKBNR b KQkq - 0 5",
+            "opening": {"code": "A00", "name": "Kádas Opening: Schneider Gambit"},
             "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (29 on the board).",
             "turn": "black", "inCheck": false,
             "legalMoves": legal_moves("a5a4 a8a6 a8a7 b7b5 b7b6 b8a6 b8c6 c7c5 c7c6 d7d5 d7d6 e7e5 e7e6
@@ -564,6 +568,7 @@ fn both_castling_gestures_give_the_same_picture_and_the_board_offers_one() -> se
             play_line(&mut games, "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5")?,
             json!({"type": "PlayMove", "picture": {
                 "revision": 6, "editRevision": 6, "fen": "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+                "opening": {"code": "C50", "name": "Italian Game: Giuoco Piano"},
                 "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (32 on the board).",
                 "turn": "white", "inCheck": false,
                 "legalMoves": legal_moves("a2a3 a2a4 b1a3 b1c3 b2b3 b2b4 c2c3 c4a6 c4b3 c4b5 c4d3 c4d5 c4e2
@@ -581,6 +586,7 @@ fn both_castling_gestures_give_the_same_picture_and_the_board_offers_one() -> se
             play(&mut games, gesture, None)?,
             json!({"type": "PlayMove", "picture": {
                 "revision": 7, "editRevision": 7, "fen": "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+                "opening": {"code": "C50", "name": "Italian Game: Giuoco Piano"},
                 "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (32 on the board).",
                 "turn": "black", "inCheck": false,
                 "legalMoves": legal_moves("a7a5 a7a6 a8b8 b7b5 b7b6 c5a3 c5b4 c5b6 c5d4 c5d6 c5e3 c5e7 c5f2
@@ -605,6 +611,7 @@ fn a_mated_side_is_in_check_and_has_no_legal_move() -> serde_json::Result<()> {
         play_line(&mut games, "e2e4 e7e5 d1h5 b8c6 f1c4 g8f6 h5f7")?,
         json!({"type": "PlayMove", "picture": {
             "revision": 7, "editRevision": 7, "fen": "r1bqkb1r/pppp1Qpp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 4",
+            "opening": {"code": "C20", "name": "King's Pawn Game: Wayward Queen Attack"},
             "tablebaseUnavailableReason": "This lookup supports at most 7 pieces (31 on the board).",
             "turn": "black", "inCheck": true, "legalMoves": [],
             "canUndo": true, "canRedo": false, "inVariation": false, "hasNextMove": false,
@@ -843,6 +850,24 @@ fn previous_times_follow_new_moves_edits_and_undo_when_black_starts() -> serde_j
 }
 
 #[test]
+fn move_times_typed_without_hours_are_minutes_and_seconds() -> serde_json::Result<()> {
+    let mut games = Games::default();
+    ask(&mut games, json!({"type":"OpenPgnText","text":"1. e4 *"}))?;
+    ask(&mut games, json!({"type":"GoTo","game":1,"place":[0]}))?;
+    ask(
+        &mut games,
+        json!({"type":"EditMove","game":1,"revision":1,"editRevision":0,"place":[0],
+               "action":{"type":"SetMoveTimes","clock":"90:00","elapsed":"5:30.25"}}),
+    )?;
+    let saved = ask(&mut games, json!({"type":"GamePgn","game":1}))?;
+    assert_eq!(
+        saved["text"],
+        "1. e4 {[%clk 1:30:00]} {[%emt 0:05:30.25]} *\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn move_times_change_together_and_survive_export_on_the_selected_variation()
 -> serde_json::Result<()> {
     let mut games = Games::default();
@@ -857,7 +882,13 @@ fn move_times_change_together_and_survive_export_on_the_selected_variation()
         json!({"type":"EditMove","game":1,"revision":1,"editRevision":revision,"place":[0,1],
                "action":{"type":"SetMoveTimes","clock":clock,"elapsed":elapsed}})
     };
-    for invalid in [edit(0, "0:60:00", ""), edit(0, "1:27:00", "0:00:60")] {
+    for invalid in [
+        edit(0, "0:60:00", ""),
+        edit(0, "1:27:00", "0:00:60"),
+        edit(0, "1:27:00", "5"),
+        edit(0, "1:27:00", "5:3"),
+        edit(0, "1:27:00", "-5:30"),
+    ] {
         assert_picture(&mut games, invalid, &Value::Null)?;
     }
     let edited = ask(&mut games, edit(0, " 1:27:00 ", "0:03:00.50"))?;
@@ -1339,7 +1370,7 @@ fn opening_pgn_text_gives_the_first_game_and_export_keeps_its_variation() -> ser
     ask(&mut games, json!({"type": "NewGame"}))?;
     assert_eq!(
         ask(&mut games, json!({"type": "OpenPgnText", "text": ""}))?,
-        json!({"type": "OpenPgnText", "opened": null})
+        json!({"type": "OpenPgnText", "opened": null, "further": 0})
     );
     let first = "[White \"Alpha\"]\n\n1. e4 e5 (1... c5) 2. Nf3 *\n";
     let source = format!("{first}\n[White \"Beta\"]\n\n1. d4 *");
@@ -1355,7 +1386,7 @@ fn opening_pgn_text_gives_the_first_game_and_export_keeps_its_variation() -> ser
     }]]);
     assert_eq!(
         ask(&mut games, json!({"type": "OpenPgnText", "text": source}))?,
-        json!({"type": "OpenPgnText", "opened": {"game": 2, "picture": imported, "problem": null}})
+        json!({"type": "OpenPgnText", "opened": {"game": 2, "picture": imported, "problem": null}, "further": 1})
     );
     assert_eq!(
         ask(&mut games, json!({"type": "GamePgn", "game": 2}))?,
@@ -1405,7 +1436,7 @@ fn opening_pgn_text_reports_the_first_problem_and_keeps_the_moves_before_it()
                 &mut Games::default(),
                 json!({"type": "OpenPgnText", "text": source})
             )?,
-            json!({"type": "OpenPgnText", "opened": {"game": 1, "picture": picture, "problem": problem}})
+            json!({"type": "OpenPgnText", "opened": {"game": 1, "picture": picture, "problem": problem}, "further": 0})
         );
     }
     Ok(())
@@ -1425,7 +1456,7 @@ fn exporting_an_open_game_reports_a_writer_error() -> serde_json::Result<()> {
         )?,
         json!({"type": "OpenPgnText", "opened": {
             "game": 1, "picture": picture, "problem": "FEN tag is not a legal position, 0 moves kept"
-        }})
+        }, "further": 0})
     );
     let mut played = after_e4();
     played["tags"] = tags;

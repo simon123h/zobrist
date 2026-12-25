@@ -116,6 +116,10 @@
   font-size: var(--refused-save-size);
 }
 
+.progress {
+  margin-bottom: var(--collection-inset);
+}
+
 .progress span {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -153,30 +157,4 @@
 }
 .refresh:hover {
   color: var(--analysis-accent);
-}
-
-.document {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  padding-bottom: var(--page-content-gap);
-}
-.document > :not([role="toolbar"], dialog) {
-  margin-inline: var(--page-content-inset);
-}
-
-.title {
-  min-width: 0;
-  max-width: min(100%, 280px);
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-size);
-  font-weight: var(--top-bar-name-weight);
-}
-
-.total {
-  color: var(--file-line-color);
-  font-variant-numeric: tabular-nums;
 }

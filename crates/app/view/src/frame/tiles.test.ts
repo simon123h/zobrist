@@ -152,25 +152,115 @@ test("a move cannot target itself, a closed tile, or an edge that needs more roo
   expect(destinations(close(startTiling, "Notation"), "Board")).toEqual([]);
 });
 
-test("the pointer chooses the nearest edge, leaving the middle, gaps and invalid edges free", () => {
+test("the pointer chooses the nearest edge that the tile can move to, from every place on another tile", () => {
   const initial = add(startTiling, "Database", "Engine");
   const moves = destinations(initial, "Engine");
-  const hit = (x: number, y: number) => tileMoveAt(moves, drawn(initial), x, y);
+  const hit = (x: number, y: number) =>
+    tileMoveAt(moves, drawn(initial), page, "Engine", x, y);
   expect(hit(770, 399)?.side).toBe("above");
   expect(hit(770, 713)?.side).toBe("below");
   expect(hit(498, 520)?.side).toBe("left");
   expect(hit(1065, 520)?.side).toBe("right");
-  expect(hit(770, 530)).toBeUndefined();
-  expect(hit(770, 395)).toBeUndefined();
-  expect(hit(10, 620)).toBeUndefined();
+  // The middle of a tile.
+  expect(hit(770, 530)).toMatchObject({ target: "Database", side: "above" });
+  // The gap between two tiles belongs to the nearer one, so no place between them is lost.
+  expect(hit(770, 393)).toMatchObject({ target: "Notation", side: "below" });
+  expect(hit(770, 396)).toMatchObject({ target: "Database", side: "above" });
+  expect(hit(1040, 520)).toMatchObject({ target: "Database", side: "right" });
+  // The tile itself takes no drop, so it stays.
+  expect(hit(200, 620)).toBeUndefined();
+  // The left edge needs more room than this page has.
   expect(
     tileMoveAt(
       destinations(initial, "Engine", narrow),
       drawn(initial, narrow),
-      552,
+      narrow,
+      "Engine",
+      530,
       520,
     ),
-  ).toBeUndefined();
+  ).toMatchObject({ target: "Database", side: "above" });
+});
+
+test("an engine dropped on the lower part of the engine above it moves beside it", () => {
+  // The lower edge of the first engine is where the second one stands already.
+  const engines = readTiling({
+    ...add(startTiling, "Engine", "Engine"),
+    layout: "Custom",
+    tree: column([
+      [
+        0.6,
+        row([
+          [0.5, "Board"],
+          [0.5, "Notation"],
+        ]),
+      ],
+      [0.2, "Engine"],
+      [0.2, "Engine 2"],
+    ]),
+  });
+  if (!engines) throw new Error("Missing layout");
+  const { Engine: upper } = drawn(engines).rectangles;
+  if (!upper) throw new Error("Missing engine");
+  const moves = destinations(engines, "Engine 2");
+  const hit = (across: number, down: number) =>
+    tileMoveAt(
+      moves,
+      drawn(engines),
+      page,
+      "Engine 2",
+      upper.x + across * upper.width,
+      upper.y + down * upper.height,
+    );
+  expect(hit(0.75, 0.9)).toMatchObject({ target: "Engine", side: "right" });
+  expect(hit(0.25, 0.9)).toMatchObject({ target: "Engine", side: "left" });
+  expect(hit(0.5, 0.2)).toMatchObject({ target: "Engine", side: "above" });
+});
+
+test("a tile dropped at the edge of the page spans the page, at most a third of it high", () => {
+  const initial = add(startTiling, "Engine", "Database");
+  const moves = destinations(initial, "Database");
+  const hit = (x: number, y: number) =>
+    tileMoveAt(moves, drawn(initial), page, "Database", x, y);
+  const bottom = hit(200, 700);
+  expect(bottom).toMatchObject({ target: undefined, side: "below" });
+  if (!bottom) throw new Error("Missing edge of the page");
+  const { Database, Engine } = drawn(bottom.result).rectangles;
+  expect(Database).toEqual({ x: 6, y: 480, width: 1060, height: 234 });
+  expect(bottom.preview).toEqual(Database);
+  expect(Engine?.width).toBe(485);
+  expect(hit(200, 10)).toMatchObject({ target: undefined, side: "above" });
+  expect(hit(10, 300)).toMatchObject({ target: undefined, side: "left" });
+  expect(hit(1060, 200)).toMatchObject({ target: undefined, side: "right" });
+  expect(hit(200, 670)?.target).toBe("Engine");
+  // A tile that spans the page already changes only its place, not its size.
+  const top = destinations(bottom.result, "Database").find(
+    (move) => move.target === undefined && move.side === "above",
+  );
+  expect(top?.preview).toEqual({ x: 6, y: 6, width: 1060, height: 234 });
+  expect(
+    destinations(bottom.result, "Database").some(
+      (move) => move.target === undefined && move.side === "below",
+    ),
+  ).toBe(false);
+});
+
+test("a tile reaches the lower edge of the page through itself, but not the edges beside its grip", () => {
+  const initial = add(startTiling, "Engine", "Database");
+  const hit = (name: string, x: number, y: number) =>
+    tileMoveAt(destinations(initial, name), drawn(initial), page, name, x, y);
+  expect(hit("Database", 800, 710)).toMatchObject({
+    target: undefined,
+    side: "below",
+  });
+  expect(hit("Database", 1060, 500)).toBeUndefined();
+  expect(hit("Notation", 800, 10)).toBeUndefined();
+});
+
+test("with two tiles only the other tile offers its edges, because each spans the page", () => {
+  expect(
+    destinations(startTiling, "Notation").map(({ target }) => target),
+  ).toEqual(["Board", "Board", "Board"]);
 });
 
 test("moving the comparison preserves its identity for Compare and reopening", () => {
@@ -364,6 +454,11 @@ test("the kinds are the board and one kind from the entry of each component with
       limit: Number.POSITIVE_INFINITY,
       zone: "Board",
       minimum: { width: 270, height: 124 },
+    },
+    "Evaluation graph": {
+      limit: 1,
+      zone: "Board",
+      minimum: { width: 270, height: 136 },
     },
     Comments: {
       limit: 1,

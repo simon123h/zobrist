@@ -131,7 +131,7 @@ describe("the Application menu", () => {
       await entry(app, "File", "New board").click();
 
       await expect(menu(app)).not.toExist();
-      await expect(app.$("main cg-board")).toBeDisplayed();
+      await expect(app.$("main[data-game] cg-board")).toBeDisplayed();
       await expect(boardTabs(app)).toBeElementsArrayOfSize(1);
       await plusButton(app).click();
       await expect(boardTabs(app)).toBeElementsArrayOfSize(2);
@@ -172,9 +172,7 @@ describe("the Application menu", () => {
 
       for (const side of ["Left", "Right", "Left"] as const) {
         const other = side === "Left" ? "Right" : "Left";
-        await filesPane(app, side)
-          .$('button[aria-label="Search files"]')
-          .click();
+        await filesPane(app, side).$("button=New").click();
         await expect(filesPane(app, side)).toHaveAttribute(
           "data-focused",
           "true",
@@ -192,37 +190,26 @@ describe("the Application menu", () => {
     },
   );
 
-  onFiles(
-    "reaches Open from File while a narrow Files pane searches, and keeps the search",
-    async (app) => {
-      await splitFiles(app);
-      const left = filesPane(app, "Left");
-      const open = left.$("button=Open");
-      const search = left.$('input[aria-label="Search files"]');
-      await left.$('button[aria-label="Search files"]').click();
-      await search.setValue("test");
+  onFiles("reaches Open from File in a narrow Files pane", async (app) => {
+    await splitFiles(app);
+    const left = filesPane(app, "Left");
+    const open = left.$("button=Open");
+    for (const width of [1000, 720]) {
+      await resizeUnderPointer(app, width, 600);
+      await left.$("button=New").click();
+      await app.$(trigger).click();
+      await entry(app, "File", "Open…").click();
 
-      // Exercise both the single-row and wrapped Files toolbar.
-      for (const width of [1000, 720]) {
-        await resizeUnderPointer(app, width, 600);
-        await search.click();
-        await app.$(trigger).click();
-        await entry(app, "File", "Open…").click();
-
-        await expect(open).toBeFocused();
-        await expect(search).toHaveValue("test");
-        await expect(search).toBeDisplayed();
-        await expect(left.$("button*=All files")).toBeDisplayed();
-      }
-      nativeKey("enter");
-      await expect(open).toHaveAttribute("aria-expanded", "true");
-      await expect(left.$("button=Open file…")).toBeEnabled();
-      await expect(left.$("button=Open folder…")).toBeEnabled();
-      nativeKey("escape");
-      await expect(open).toHaveAttribute("aria-expanded", "false");
-      await expect(search).toHaveValue("test");
-    },
-  );
+      await expect(open).toBeFocused();
+      await expect(left.$("button=Import")).toBeDisplayed();
+    }
+    nativeKey("enter");
+    await expect(open).toHaveAttribute("aria-expanded", "true");
+    await expect(left.$("button=Open file…")).toBeEnabled();
+    await expect(left.$("button=Open folder…")).toBeEnabled();
+    nativeKey("escape");
+    await expect(open).toHaveAttribute("aria-expanded", "false");
+  });
 
   onFiles(
     "toggles the icon bar from View in a split view, and the menus of a board act on that board alone",
@@ -285,6 +272,7 @@ describe("the Application menu", () => {
       await expect(versionLine).toBeDisplayed();
       await expect(versionLine).toBeDisabled();
       expect(await listed(app, "Help")).toEqual([
+        "Guided tour",
         "Keyboard shortcuts",
         "---",
         `Version ${version}`,
@@ -302,6 +290,7 @@ describe("the Application menu", () => {
         ["File", "Open…"],
         ["View", "Icon bar"],
         ["View", "Split view"],
+        ["Help", "Guided tour"],
         ["Help", "Keyboard shortcuts"],
       ] as const) {
         nativeKey("down");
@@ -372,7 +361,7 @@ describe("the Application menu", () => {
         "Single view",
       ]);
       await expect(entry(app, "Help", `Version ${version}`)).toBeDisplayed();
-      // The open menu hangs over the page inside the window, and nothing covers its six entries.
+      // The open menu hangs over the page inside the window, and nothing covers its seven entries.
       expect(
         await inWindow<boolean[]>(
           app,
@@ -381,7 +370,7 @@ describe("the Application menu", () => {
             return entry.contains(document.elementFromPoint(x + width / 2, y + height / 2));
           });`,
         ),
-      ).toEqual([true, true, true, true, true, true]);
+      ).toEqual([true, true, true, true, true, true, true]);
       await app.saveScreenshot(`${screenshots}/app-menus-narrow.png`);
       await app.keys("Escape");
       await expect(menu(app)).not.toExist();

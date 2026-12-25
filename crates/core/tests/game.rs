@@ -354,3 +354,103 @@ fn a_comment_that_leaves_an_empty_variation_is_counted_once() {
 
     assert_eq!(builder.size(), size);
 }
+
+#[test]
+fn a_citation_names_what_the_tags_know() {
+    for (tags, result, expected) in [
+        (vec![], Outcome::Unknown, ""),
+        (
+            vec![("White", "?"), ("Date", "????.??.??")],
+            Outcome::Unknown,
+            "",
+        ),
+        (
+            vec![
+                ("Event", "Harbor Open 1990"),
+                ("Date", "1990.05.01"),
+                ("White", "Ada"),
+            ],
+            white_wins(),
+            "Ada – ?, Harbor Open 1990, 1990.05.01, 1-0",
+        ),
+        (
+            vec![
+                ("Event", "?"),
+                ("Site", "Bergen"),
+                ("Date", "2001"),
+                ("Black", "Ben"),
+            ],
+            Outcome::Known(KnownOutcome::Draw),
+            "? – Ben, Bergen 2001, 1/2-1/2",
+        ),
+        (
+            vec![
+                ("White", "Ada {A} [%clk 1]"),
+                ("Black", "Ben"),
+                ("Site", "https://example.org/1"),
+            ],
+            Outcome::Unknown,
+            "Ada A %clk 1 – Ben, https://example.org/1",
+        ),
+        (
+            vec![
+                ("Event", "Harbor Match"),
+                ("Site", "https://example.org/not one address"),
+                ("Date", "2021.12.03"),
+                ("Round", "6"),
+                ("White", "Ada"),
+                ("Black", "Ben"),
+                ("Link", "https://example.org/game/6"),
+            ],
+            Outcome::Known(KnownOutcome::Draw),
+            "Ada – Ben, Harbor Match 2021 (6), 1/2-1/2, https://example.org/game/6",
+        ),
+    ] {
+        let tags = tags.iter().map(|(name, value)| tag(name, value)).collect();
+        let game = GameBuilder::new(tags, Chess::default()).finish(result);
+        assert_eq!(game.citation(), expected);
+    }
+}
+
+#[test]
+fn a_citation_without_a_round_names_the_day() {
+    for (event, date, round, expected) in [
+        (
+            "Paris m",
+            "1858.12.20",
+            "?",
+            "Ada – Ben, Paris m, 1858.12.20, 1-0",
+        ),
+        (
+            "Paris m",
+            "1858.12.25",
+            "-",
+            "Ada – Ben, Paris m, 1858.12.25, 1-0",
+        ),
+        (
+            "Paris m",
+            "1858.12.25",
+            "2",
+            "Ada – Ben, Paris m 1858 (2), 1-0",
+        ),
+        ("Paris m", "1858.12.??", "?", "Ada – Ben, Paris m 1858, 1-0"),
+        (
+            "Paris 1858",
+            "1858.12.20",
+            "?",
+            "Ada – Ben, Paris 1858, 1858.12.20, 1-0",
+        ),
+        ("?", "1858.12.20", "?", "Ada – Ben, 1858.12.20, 1-0"),
+    ] {
+        let tags = [
+            ("Event", event),
+            ("Date", date),
+            ("Round", round),
+            ("White", "Ada"),
+            ("Black", "Ben"),
+        ];
+        let tags = tags.iter().map(|(name, value)| tag(name, value)).collect();
+        let game = GameBuilder::new(tags, Chess::default()).finish(white_wins());
+        assert_eq!(game.citation(), expected);
+    }
+}

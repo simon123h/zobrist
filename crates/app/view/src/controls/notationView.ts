@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { NotationMove } from "../generated/NotationMove";
 
 export type NotationView = {
@@ -6,8 +7,29 @@ export type NotationView = {
   expanded?: { revision: number; places: ReadonlySet<string> };
 };
 
-// A tab switch unmounts the face. Keep the display choice with its tile.
-export const notationViews = new WeakMap<object, NotationView>();
+const wholeGame: NotationView = { training: false, folded: false };
+// The menus of the board change what its notation shows, also while another tab hides both.
+const views = new WeakMap<object, NotationView>();
+const listeners = new Set<() => void>();
+
+function subscribe(notify: () => void) {
+  listeners.add(notify);
+  return () => listeners.delete(notify);
+}
+
+export function changeNotationView(board: object, view: NotationView) {
+  views.set(board, view);
+  for (const notify of listeners) notify();
+}
+
+/** What the notation of a board shows. */
+export function useNotationView(board: object) {
+  const snapshot = () => views.get(board) ?? wholeGame;
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+/** The keys that open the signs of a move or, with `=`, of its position. */
+export type SymbolKey = "!" | "?" | "=";
 
 export function annotationShortcut(
   event: Pick<
@@ -20,19 +42,18 @@ export function annotationShortcut(
     | "isComposing"
     | "repeat"
   >,
-): "before" | "after" | "!" | "?" | undefined {
-  if (
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.isComposing ||
-    event.repeat
-  )
-    return;
-  if (event.key.toLowerCase() === "c")
-    return event.shiftKey ? "before" : "after";
-  if (event.key === "!" || event.key === "?") return event.key;
+): "before" | "after" | SymbolKey | undefined {
+  if (event.altKey || event.isComposing || event.repeat) return;
+  const key = event.key.toLowerCase();
+  // Ctrl+A is the key of ChessBase for a comment.
+  const command = event.ctrlKey || event.metaKey;
+  if (key === (command ? "a" : "c")) return event.shiftKey ? "before" : "after";
+  if (!command && (key === "!" || key === "?" || key === "=")) return key;
   return undefined;
+}
+
+export function hasVariations(line: readonly NotationMove[]): boolean {
+  return line.some((move) => move.variations.length > 0);
 }
 
 export function currentMove(

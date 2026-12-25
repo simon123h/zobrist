@@ -154,7 +154,7 @@ describe("earlier PGN states", function () {
     writeFileSync(path, damaged);
     await visitPage(work, "Files", async (session) => {
       await session
-        .$(`section[aria-label="Collection"] button[title="${path}"]`)
+        .$(`section[aria-label="Files and folders"] button[title="${path}"]`)
         .click();
       await showHistory(session, path);
       await checkStateNumbers(session, [1]);
@@ -326,7 +326,7 @@ describe("earlier PGN states", function () {
         await expect(history(session).$("span=0 bytes")).toBeDisplayed();
         await restore(session, 1);
         await expect(history(session).$('[role="alert"]')).toHaveText(
-          `Could not restore State 1. The current bytes could not be kept in ${folder}. The history folder is read-only. Allow writing to this folder and try again.`,
+          `Could not restore State 1. The current state of the file could not be kept in ${folder}. The history folder is read-only. Allow writing to this folder and try again.`,
         );
         expect(contents(path)).toBe(game("Bea"));
         expect(readFileSync(first)).toEqual(retained);
@@ -398,12 +398,12 @@ describe("earlier PGN states", function () {
       await expect(history(session).$("p=No earlier states.")).toBeDisplayed();
       await session.$("nav").$("aria/Files").click();
       await session
-        .$('section[aria-label="Collection"]')
+        .$('section[aria-label="Files and folders"]')
         .$(`button[title="${club}"]`)
         .click();
       await expect(
         session.$(
-          'main:not([hidden]) section[aria-label="Selection"] [role="status"]',
+          'main:not([hidden]) section[aria-label="Selection"] p[role="status"]',
         ),
       ).toHaveText(
         "This file cannot be opened. No such file or directory (os error 2)",

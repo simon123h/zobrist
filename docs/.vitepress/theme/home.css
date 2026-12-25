@@ -1,0 +1,245 @@
+/* The start page. Its text is in index.md. */
+.VPHome .vp-doc {
+  max-width: none;
+  padding: 0 24px;
+}
+
+.home {
+  max-width: 1160px;
+  margin: 0 auto;
+}
+
+.home h1,
+.home h2,
+.home h3,
+.home p,
+.home ul,
+.home ol,
+.home li,
+.home li + li {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+
+.home h2 {
+  font-size: clamp(1.7rem, 3vw, 2.2rem);
+  line-height: 1.15;
+}
+
+.home h3 a {
+  color: inherit;
+  font-weight: inherit;
+  text-decoration-color: var(--topic);
+}
+
+.home section {
+  margin-top: 72px;
+  padding-top: 40px;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.home .lede {
+  margin-top: 18px;
+  color: var(--vp-c-text-2);
+  font-size: 1.0625rem;
+  line-height: 1.65;
+}
+
+.home .hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 48px;
+  align-items: center;
+  padding-top: 72px;
+}
+
+/* A chessboard that fades out behind the picture of the app. */
+.home .hero::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 -56px 28%;
+  background:
+    repeating-conic-gradient(var(--home-square) 0 25%, transparent 0 50%) 0 0 /
+    112px 112px;
+  mask-image: radial-gradient(closest-side, #000 70%, transparent);
+}
+
+.home .hero h1 {
+  font-size: clamp(2.6rem, 5vw, 3.6rem);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+
+.home .hero .claim {
+  margin-top: 14px;
+  color: var(--vp-c-brand-1);
+  font-size: 1.375rem;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.home .hero img {
+  box-shadow: 0 32px 64px -32px rgb(0 0 0 / 45%);
+}
+
+.home .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
+.home .actions a {
+  padding: 9px 18px;
+  border: 1px solid var(--vp-c-border);
+  border-radius: 7px;
+  color: var(--vp-c-text-1);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.home .actions a:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.home .actions a.main {
+  border-color: var(--vp-button-brand-bg);
+  background: var(--vp-button-brand-bg);
+  color: var(--vp-button-brand-text);
+}
+
+.home .actions a.main:hover {
+  border-color: var(--vp-c-brand-2);
+  background: var(--vp-c-brand-2);
+}
+
+.home .systems {
+  margin-top: 16px;
+  color: var(--vp-c-text-3);
+  font-size: 0.875rem;
+}
+
+.home .topics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 32px;
+  margin-top: 32px;
+}
+
+.home .topics li {
+  padding-top: 18px;
+  border-top: 2px solid var(--topic);
+}
+
+.home .topics .sample {
+  color: var(--topic);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.875rem;
+}
+
+.home .topics h3 {
+  margin: 10px 0 8px;
+  font-size: 1.25rem;
+}
+
+.home .topics p:not(.sample) {
+  color: var(--vp-c-text-2);
+  font-size: 0.975rem;
+  line-height: 1.6;
+}
+
+.home .split {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 48px;
+  align-items: center;
+}
+
+.home .facts {
+  margin-top: 22px;
+}
+
+.home .facts li {
+  padding: 11px 0;
+  border-top: 1px solid var(--vp-c-divider);
+  line-height: 1.55;
+}
+
+.home .steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 32px;
+}
+
+.home .steps a {
+  display: block;
+  height: 100%;
+  padding: 20px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  background: var(--vp-c-bg-alt);
+  color: var(--vp-c-text-1);
+  font-weight: 400;
+  text-decoration: none;
+}
+
+.home .steps a:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.home .steps span {
+  color: var(--vp-c-brand-1);
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.8125rem;
+}
+
+.home .steps h3 {
+  margin: 8px 0 6px;
+  font-size: 1.125rem;
+}
+
+.home .steps p {
+  color: var(--vp-c-text-2);
+  font-size: 0.95rem;
+  line-height: 1.55;
+}
+
+.home .browser {
+  margin: 40px 0 72px;
+  color: var(--vp-c-text-2);
+}
+
+@media (max-width: 959px) {
+  .home .hero,
+  .home .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home .hero {
+    padding-top: 40px;
+  }
+
+  .home .hero::before {
+    display: none;
+  }
+
+  .home .topics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .home .steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 559px) {
+  .home .topics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

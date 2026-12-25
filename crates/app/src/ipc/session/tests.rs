@@ -26,9 +26,13 @@ fn ask(games: &SharedGames, directory: &Path, request: Value) -> io::Result<Valu
         DesktopRequest::Collection(_)
         | DesktopRequest::Account(_)
         | DesktopRequest::Appearance(_)
+        | DesktopRequest::Welcome(_)
+        | DesktopRequest::PuzzlePackages(_)
         | DesktopRequest::Databases(_)
         | DesktopRequest::Broadcast(_)
-        | DesktopRequest::Cloud(_) => {
+        | DesktopRequest::Cloud(_)
+        | DesktopRequest::Assistant(_)
+        | DesktopRequest::CloudCopies(_) => {
             return Err(io::Error::other("unexpected request in board session test"));
         }
     };
@@ -187,6 +191,52 @@ fn restored_copies_keep_their_own_original_and_protect_earlier_unsaved_boards() 
         json!({"type":"SetComment","game":3,"text":""}),
     )?;
     assert_eq!(reverted["picture"]["unsaved"], false);
+    fs::remove_dir_all(directory)
+}
+
+#[test]
+fn a_restored_database_game_is_saved_back_into_its_place() -> io::Result<()> {
+    let directory = directory("database-game")?;
+    let path = directory.join("Games.zobrist");
+    fs::write(
+        &path,
+        include_bytes!("../../../../store/tests/fixtures/clean.zobrist"),
+    )?;
+    let games = SharedGames::default();
+    let open = json!({"type":"OpenDatabaseGame","path":path,"number":2});
+    let comment = |text| json!({"type":"SetComment","game":1,"text":text});
+    let save = json!({"type":"SaveGame","game":1});
+    ask(&games, &directory, open.clone())?;
+    ask(&games, &directory, comment("Before the restart"))?;
+    quit(&games, &directory, &[1], Some(1))?;
+
+    let restored = SharedGames::default();
+    let picture = &restore(&restored, &directory)?["boards"][0]["picture"];
+    assert_eq!(picture["unsaved"], true);
+    assert_eq!(picture["databaseNumber"], 2);
+    let saved = ask(&restored, &directory, save.clone())?;
+    assert_eq!(saved["answer"]["type"], "Saved");
+    assert_eq!(
+        ask(&restored, &directory, open)?["answer"]["picture"]["comment"],
+        "Before the restart"
+    );
+
+    // A session of an earlier version does not know the place of the game.
+    let session = directory.join("boards.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&session)?)?;
+    let source = record["boards"][0]["database"].as_object_mut();
+    assert_eq!(source.and_then(|it| it.remove("number")), Some(json!(2)));
+    fs::write(&session, serde_json::to_vec(&record)?)?;
+    let before = fs::read(&path)?;
+    let earlier = SharedGames::default();
+    let picture = &restore(&earlier, &directory)?["boards"][0]["picture"];
+    assert_eq!(picture["database"], json!(path));
+    assert_eq!(picture.get("databaseNumber"), None);
+    assert_eq!(
+        ask(&earlier, &directory, save)?["answer"]["reason"],
+        "noFile"
+    );
+    assert!(fs::read(&path)? == before);
     fs::remove_dir_all(directory)
 }
 
@@ -674,7 +724,7 @@ fn closing_names_the_import_until_it_finishes_or_is_abandoned() -> io::Result<()
         json!({"type":"ImportDatabase","source":"source.pgn","destination":"study.zobrist"}),
     )?;
     let ready = json!({"type":"PrepareToClose","message":null});
-    let waiting = json!({"type":"PrepareToClose","message":"An import is still running. zobrist closes when it finishes. Close again to stop it and quit."});
+    let waiting = json!({"type":"PrepareToClose","message":"An import is still running. Zobrist closes when it finishes. Close again to stop it and quit."});
     assert_eq!(close(false)?, ready);
     let running = games.start_write(&import)?;
     assert_eq!(close(false)?, waiting);
@@ -730,7 +780,7 @@ fn a_lichess_import_holds_the_account_and_the_window_like_a_download() -> io::Re
             Path::new("."),
             json!({"type":"PrepareToClose", "abandon":false}),
         )?,
-        json!({"type":"PrepareToClose","message":"A download is still running. zobrist closes when it finishes. Close again to stop it and quit."})
+        json!({"type":"PrepareToClose","message":"A download is still running. Zobrist closes when it finishes. Close again to stop it and quit."})
     );
     ask(
         &games,
@@ -764,7 +814,7 @@ fn closing_again_abandons_both_the_download_and_the_import() -> io::Result<()> {
     };
     assert_eq!(
         close(false)?,
-        json!({"type":"PrepareToClose","message":"A download is still running. zobrist closes when it finishes. Close again to stop it and quit."})
+        json!({"type":"PrepareToClose","message":"A download is still running. Zobrist closes when it finishes. Close again to stop it and quit."})
     );
     assert_eq!(
         close(true)?,
@@ -776,4 +826,51 @@ fn closing_again_abandons_both_the_download_and_the_import() -> io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn ten_game_links_wait_at_most() -> io::Result<()> {
+    let directory = directory("many-game-links")?;
+    let games = SharedGames::default();
+    for number in 1..=12 {
+        games.receive_link(&format!("zobrist://game?link=game-{number}"));
+    }
+    let take = || ask(&games, &directory, json!({"type":"TakeGameLink"}));
+    for number in 1..=10 {
+        let link = format!("game-{number}");
+        assert_eq!(take()?, json!({"type":"TakeGameLink","link":link}));
+    }
+    assert_eq!(take()?, json!({"type":"TakeGameLink","link":null}));
+    games.receive_link("zobrist://game?link=later");
+    assert_eq!(take()?, json!({"type":"TakeGameLink","link":"later"}));
+    fs::remove_dir_all(directory)
+}
+
+#[test]
+fn hands_out_each_received_game_link_once_and_empties_foreign_addresses() -> io::Result<()> {
+    let directory = directory("game-links")?;
+    let games = SharedGames::default();
+    for address in [
+        "zobrist://game?link=https%3A%2F%2Flichess.org%2FabCD1234",
+        "zobrist://game/?from=extension&link=https://lichess.org/abCD1234/black",
+        "zobrist://game",
+        "zobrist://open?link=https%3A%2F%2Flichess.org%2FabCD1234",
+        "https://game?link=https%3A%2F%2Flichess.org%2FabCD1234",
+        "--profile-id",
+    ] {
+        games.receive_link(address);
+    }
+    let take = || ask(&games, &directory, json!({"type":"TakeGameLink"}));
+    for link in [
+        "https://lichess.org/abCD1234",
+        "https://lichess.org/abCD1234/black",
+        "",
+        "",
+        "",
+        "",
+    ] {
+        assert_eq!(take()?, json!({"type":"TakeGameLink","link":link}));
+    }
+    assert_eq!(take()?, json!({"type":"TakeGameLink","link":null}));
+    fs::remove_dir_all(directory)
 }

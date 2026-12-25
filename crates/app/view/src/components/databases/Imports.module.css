@@ -1,0 +1,197 @@
+/* The heading, the search and the latest import stay in view above a long list. */
+.head {
+  position: sticky;
+  top: var(--page-row-height);
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  padding: var(--page-content-gap) 0 var(--files-toolbar-gap);
+  background: var(--background-color);
+}
+.head h2 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: var(--collection-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
+.head h2 span {
+  color: var(--file-line-color);
+  font-weight: var(--list-head-weight);
+  font-variant-numeric: tabular-nums;
+}
+.head > [role="status"] {
+  flex: 1 1 100%;
+}
+.tools {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  min-width: 0;
+  max-width: 100%;
+}
+.note {
+  margin: 0 0 var(--files-toolbar-gap);
+  color: var(--file-line-color);
+}
+.studySearch {
+  flex: 1 1 14em;
+  min-width: 6em;
+  height: var(--field-height);
+  padding: var(--field-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--top-bar-background-color);
+  color: inherit;
+  font: inherit;
+}
+.studySearch::placeholder {
+  color: var(--file-line-color);
+}
+.studySearch:focus-visible {
+  outline: 1px solid var(--analysis-accent);
+  outline-offset: -1px;
+}
+.result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  padding: 10px 12px;
+  border-radius: var(--entry-corner-radius);
+  background: var(--analysis-tint);
+}
+.result > p {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.result bdi {
+  display: block;
+  color: var(--file-line-color);
+}
+.pick {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin: var(--list-gap-above) 0;
+  padding: 26px 12px;
+  border: 1px solid var(--list-line-color);
+  border-radius: 10px;
+}
+.pick svg {
+  width: 28px;
+  height: 28px;
+  color: var(--file-line-color);
+  stroke-width: var(--icon-button-icon-stroke);
+}
+.file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: var(--list-gap-above);
+  padding: 12px 14px;
+  border: 1px solid var(--list-line-color);
+  border-radius: 10px;
+  background: var(--top-bar-background-color);
+}
+.file > svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  stroke-width: var(--icon-button-icon-stroke);
+}
+.fileName {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.fileName small {
+  display: block;
+  color: var(--file-line-color);
+}
+.file > div:last-child:not(.fileName) {
+  flex: 1 1 100%;
+}
+.studyList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.studyList li {
+  display: flex;
+  border-bottom: 1px solid var(--list-line-color);
+}
+.studyList li:is(:hover, :focus-within) {
+  background: var(--analysis-tint);
+}
+.studyList button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  min-height: var(--list-row-height);
+  padding: var(--entry-padding);
+  border: none;
+  background: transparent;
+  color: var(--file-line-color);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.studyList .openStudy {
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+}
+.studyList button:enabled:is(:hover, :focus-visible) {
+  color: var(--analysis-accent);
+}
+.studyList button:focus-visible {
+  outline: 1px solid var(--analysis-accent);
+  outline-offset: -1px;
+}
+.studyList svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--icon-button-icon-stroke);
+}
+.present {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  min-width: 0;
+  padding: var(--entry-padding);
+}
+:is(.openStudy, .present) svg {
+  color: var(--analysis-accent);
+}
+.studyName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studyList small {
+  color: var(--file-line-color);
+  font-size: var(--analysis-subtitle-size);
+}
+.studyList .studyId {
+  margin-left: var(--files-toolbar-gap);
+}
+.studyList .hint {
+  flex: none;
+  margin-left: auto;
+}
+/* Both buttons keep their icon and leave the room to the name of the study. */
+@container page (width < 420px) {
+  .studyList .hint,
+  .studyList li button:not(.openStudy) span {
+    display: none;
+  }
+}

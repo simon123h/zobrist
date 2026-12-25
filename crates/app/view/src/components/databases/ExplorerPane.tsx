@@ -18,26 +18,23 @@ import type { ExplorerExample } from "../../generated/ExplorerExample";
 import type { ExplorerQuery } from "../../generated/ExplorerQuery";
 import { ask, errorText } from "../../ipc";
 import comparison from "./Comparison.module.css";
-import { ReferenceSelect } from "./DatabaseChoices";
 import styles from "./DatabasePane.module.css";
-import { useDatabases } from "./DatabasesPage";
+import { LichessSignIn } from "./LichessSignIn";
+import { MovesAndGames } from "./MovesAndGames";
 import { OnlineFilter } from "./OnlineFilter";
 import { explore, explorerKey, positionSearch } from "./positionSearch";
 import { YearFilter } from "./YearFilter";
 
 const { moves } = continuations;
 const { games, scroll, players } = comparison;
+const { title } = styles;
 const { tabs, paging, panel, heading, message, refusal, content } = styles;
-const { movesArea, gamesArea } = styles;
-
-/** The most games that a Moves tab shows below its continuations. */
-export const exampleCount = 5;
+const { gamesArea } = styles;
 
 type Props = { game: Game; app: App; source: ExplorerDatabase };
 
 export function ExplorerPane({ game, app, source }: Props) {
   const view = positionSearch(use(FaceIdentity));
-  const { entries } = useDatabases();
   const key = explorerKey(source);
   const years = useSyncExternalStore(view.subscribe, () => view.years(key));
   const online = useSyncExternalStore(view.subscribe, view.online);
@@ -55,7 +52,7 @@ export function ExplorerPane({ game, app, source }: Props) {
   return (
     <section className={panel} aria-label={`Lichess ${source}`}>
       <div className={heading}>
-        <ReferenceSelect entries={entries ?? []} view={view} value={key} />
+        <strong className={title}>Lichess {source}</strong>
         <div className={tabs} data-explorer>
           <button
             type="button"
@@ -152,23 +149,26 @@ function ExplorerResults({
     [attempt],
   );
 
+  function retry() {
+    setAnswer(undefined);
+    setAttempt(attempt + 1);
+  }
+
   if (!answer)
     return (
       <p ref={waiting} className={message} role="status">
         Looking up this position…
       </p>
     );
+  if (answer.type === "SignInNeeded")
+    return (
+      <LichessSignIn expired={answer.expired} app={app} onConnected={retry} />
+    );
   if (answer.type === "Refused")
     return (
       <p className={refusal} role="alert">
         {answer.reason}{" "}
-        <button
-          type="button"
-          onClick={() => {
-            setAnswer(undefined);
-            setAttempt(attempt + 1);
-          }}
-        >
+        <button type="button" onClick={retry}>
           Retry
         </button>
       </p>
@@ -198,94 +198,97 @@ function ExplorerResults({
           {error}
         </p>
       )}
-      <div className={movesArea}>
-        <table
-          className={moves}
-          data-explorer
-          aria-label="Lichess continuations"
-        >
-          <caption>
-            {answer.counts.games.toLocaleString("en")}{" "}
-            {answer.counts.games === 1 ? "game" : "games"}
-            <span>
-              {answer.moves.length ? "Most played moves" : "No continuations"}
-            </span>
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">Move</th>
-              <th scope="col">Games</th>
-              <th scope="col" aria-label="White wins" title="White wins">
-                1–0
-              </th>
-              <th scope="col" aria-label="Draws" title="Draws">
-                ½–½
-              </th>
-              <th scope="col" aria-label="Black wins" title="Black wins">
-                0–1
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {answer.moves.map(({ san, play, counts }) => (
-              <tr key={san}>
-                <td>
-                  <button
-                    type="button"
-                    aria-label={`Play ${san}`}
-                    onClick={() => {
-                      setError("");
-                      void game
-                        .edit({
-                          type: "PlayMove",
-                          revision: query.revision,
-                          ...play,
-                        })
-                        .catch((reason) => setError(errorText(reason)));
-                    }}
-                  >
-                    {san}
-                  </button>
-                </td>
-                <td
-                  style={{
-                    backgroundSize: `${(counts.games * 100) / answer.counts.games}% 65%`,
-                  }}
-                  title={`${((counts.games * 100) / answer.counts.games).toFixed(1)}% of games at this position`}
-                >
-                  <button
-                    type="button"
-                    aria-label={`Show examples after ${san}`}
-                    onClick={() => {
-                      setMove(san);
-                      showGames();
-                    }}
-                  >
-                    {counts.games.toLocaleString("en")}
-                  </button>
-                </td>
-                <Outcomes counts={counts} />
+      <MovesAndGames
+        moves={
+          <table
+            className={moves}
+            data-explorer
+            aria-label="Lichess continuations"
+          >
+            <caption>
+              {answer.counts.games.toLocaleString("en")}{" "}
+              {answer.counts.games === 1 ? "game" : "games"}
+              <span>
+                {answer.moves.length ? "Most played moves" : "No continuations"}
+              </span>
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Move</th>
+                <th scope="col">Games</th>
+                <th scope="col" aria-label="White wins" title="White wins">
+                  1–0
+                </th>
+                <th scope="col" aria-label="Draws" title="Draws">
+                  ½–½
+                </th>
+                <th scope="col" aria-label="Black wins" title="Black wins">
+                  0–1
+                </th>
               </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr>
-              <td>All</td>
-              <td>{answer.counts.games.toLocaleString("en")}</td>
-              <Outcomes counts={answer.counts} />
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-      <ExplorerGames
-        key={move}
-        app={app}
-        query={query}
-        rows={answer.games}
-        move={move}
-        clear={() => setMove(undefined)}
-        short
-      />
+            </thead>
+            <tbody>
+              {answer.moves.map(({ san, play, counts }) => (
+                <tr key={san}>
+                  <td>
+                    <button
+                      type="button"
+                      aria-label={`Play ${san}`}
+                      onClick={() => {
+                        setError("");
+                        void game
+                          .edit({
+                            type: "PlayMove",
+                            revision: query.revision,
+                            ...play,
+                          })
+                          .catch((reason) => setError(errorText(reason)));
+                      }}
+                    >
+                      {san}
+                    </button>
+                  </td>
+                  <td
+                    style={{
+                      backgroundSize: `${(counts.games * 100) / answer.counts.games}% 65%`,
+                    }}
+                    title={`${((counts.games * 100) / answer.counts.games).toFixed(1)}% of games at this position`}
+                  >
+                    <button
+                      type="button"
+                      aria-label={`Show examples after ${san}`}
+                      onClick={() => {
+                        setMove(san);
+                        showGames();
+                      }}
+                    >
+                      {counts.games.toLocaleString("en")}
+                    </button>
+                  </td>
+                  <Outcomes counts={counts} />
+                </tr>
+              ))}
+            </tbody>
+            <tfoot>
+              <tr>
+                <td>All</td>
+                <td>{answer.counts.games.toLocaleString("en")}</td>
+                <Outcomes counts={answer.counts} />
+              </tr>
+            </tfoot>
+          </table>
+        }
+      >
+        <ExplorerGames
+          key={move}
+          app={app}
+          query={query}
+          rows={answer.games}
+          move={move}
+          clear={() => setMove(undefined)}
+          short
+        />
+      </MovesAndGames>
     </div>
   );
 }
@@ -315,7 +318,6 @@ export function ExplorerGames({
 }) {
   const { game, revision, source } = query;
   const examples = move ? rows.filter((row) => row.san === move) : rows;
-  const shown = short ? examples.slice(0, exampleCount) : examples;
   const [picked, setPicked] = useState<{ index: number; scroll: boolean }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -382,7 +384,6 @@ export function ExplorerGames({
         )}
         <span>
           {move && `${move} · `}Sample ·{" "}
-          {short && shown.length < examples.length && `${shown.length} of `}
           {short
             ? `${examples.length} ${examples.length === 1 ? "game" : "games"}`
             : source === "Masters"
@@ -420,7 +421,7 @@ export function ExplorerGames({
               </tr>
             </thead>
             <tbody>
-              {shown.map((row, index) => {
+              {examples.map((row, index) => {
                 const selected = index === (picked?.index ?? 0);
                 return (
                   <GameLine
@@ -442,7 +443,7 @@ export function ExplorerGames({
                           focused,
                           selected,
                           step: (offset) => {
-                            if (shown[index + offset])
+                            if (examples[index + offset])
                               setPicked({
                                 index: index + offset,
                                 scroll: true,

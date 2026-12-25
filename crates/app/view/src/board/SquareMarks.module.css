@@ -1,0 +1,51 @@
+.marks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.square {
+  position: absolute;
+  width: 12.5%;
+  height: 12.5%;
+}
+
+.frame {
+  position: absolute;
+  inset: 0.75cqw;
+  box-sizing: border-box;
+  border: max(1.5px, 0.5cqw) solid var(--mark);
+  border-radius: 1cqw;
+}
+
+.repertoire {
+  --mark: var(--board-repertoire);
+  /* Violet is close to the dark squares of some boards, so a light line sets it off. */
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 75%);
+}
+
+.frame + .repertoire {
+  inset: 1.7cqw;
+  border-radius: 0.5cqw;
+  box-shadow: none;
+}
+
+.best {
+  --mark: var(--board-move-best);
+}
+
+.good {
+  --mark: var(--board-move-good);
+}
+
+.dubious {
+  --mark: var(--board-move-dubious);
+}
+
+.mistake {
+  --mark: var(--board-move-mistake);
+}
+
+.blunder {
+  --mark: var(--board-move-blunder);
+}

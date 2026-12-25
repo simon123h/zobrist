@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::super::file_collection::is_chess_base;
+use super::super::file_collection::{CHESS_BASE_UNAVAILABLE, is_chess_base};
 use super::super::long_tasks::ChessBaseTask;
 use super::{CatalogEdit, Response, file_name, open_source};
 
@@ -24,7 +24,7 @@ pub(super) fn import(
     task: &ChessBaseTask,
 ) -> io::Result<Response> {
     if !cfg!(windows) {
-        return Err(io::Error::other("ChessBase import requires Windows."));
+        return Err(io::Error::other(CHESS_BASE_UNAVAILABLE));
     }
     let runtime = std::env::current_exe()?.with_file_name("import");
     convert(directory, source, destination, sample, task, &runtime)
@@ -71,13 +71,7 @@ fn convert(
     }
     for file in ["node.exe", "zobrist-import.mjs", "zobrist-bridge.exe"] {
         if !runtime.join(file).is_file() {
-            return Err(io::Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "Missing {file} in {}. Restore the private import tools.",
-                    runtime.display()
-                ),
-            ));
+            return Err(io::Error::new(ErrorKind::NotFound, CHESS_BASE_UNAVAILABLE));
         }
     }
     let stage = create_stage(destination)?;
@@ -311,9 +305,11 @@ mod tests {
                 .kind(),
             ErrorKind::InvalidInput
         );
+        let missing_converter = run(&source, &destination).unwrap_err();
+        assert_eq!(missing_converter.kind(), ErrorKind::NotFound);
         assert_eq!(
-            run(&source, &destination).unwrap_err().kind(),
-            ErrorKind::NotFound
+            missing_converter.to_string(),
+            "This version cannot open ChessBase databases yet. Export them as PGN in ChessBase and open that file."
         );
         fs::write(&report, b"old audit")?;
         assert_eq!(
@@ -393,7 +389,7 @@ mod tests {
             json!(games.prepare_to_close(false)),
             json!({
                 "type":"PrepareToClose",
-                "message":"An import is still running. zobrist closes when it finishes. Close again to stop it and quit."
+                "message":"An import is still running. Zobrist closes when it finishes. Close again to stop it and quit."
             })
         );
         assert_eq!(

@@ -7,7 +7,7 @@ import {
   rightClick,
 } from "./board";
 import { nativeKey } from "./native-key";
-import { choose, tile } from "./tiles";
+import { boardAction, choose, tile } from "./tiles";
 
 const move = (text: string) =>
   browser.$("main section[aria-label=Notation] ol").$(`button=${text}`);
@@ -33,7 +33,7 @@ describe("the move menu in the desktop window", () => {
     await expectMove(browser, "e5");
     await expect(menu()).toBeDisplayed();
 
-    await rightClick(browser.$("main cg-board"));
+    await rightClick(browser.$("main[data-game] cg-board"));
     await expect(menu()).not.toExist();
     const squareMenu = browser.$('[role="menu"][aria-label="Board tools"]');
     await expect(squareMenu).toBeFocused();
@@ -72,11 +72,40 @@ describe("the move menu in the desktop window", () => {
     ).toBe("e4");
   });
 
+  it("gives the keys to the board after a move on it, not to the button pressed before", async () => {
+    const tabs = await browser.$$("header [data-board-tab]").length;
+    const entry = (name: string) =>
+      browser.$(`[role^="menuitem"][aria-label="${name}"]`);
+
+    await browser.keys("!");
+    await expect(entry("! Good move")).toBeFocused();
+    nativeKey("escape");
+    await expect(menu()).not.toExist();
+
+    await boardAction("Undo").click();
+    await play(browser, "c7", "c5", "c5");
+    await browser.keys("?");
+    await expect(entry("? Mistake")).toBeFocused();
+    nativeKey("escape");
+    await expect(menu()).not.toExist();
+
+    await browser.$("header").$("aria/New board").click();
+    await play(browser, "d2", "d4", "d4");
+    nativeKey("enter");
+    await browser.keys(["Control", "a"]);
+    await expect(
+      browser.$('textarea[aria-label="Comment after 1. d4"]'),
+    ).toBeFocused();
+    await expect(browser.$$("header [data-board-tab]")).toBeElementsArrayOfSize(
+      tabs + 1,
+    );
+  });
+
   it("opens the app menu and suppresses the native menu on a real right-click", async () => {
     await rightClick(move("e4"));
     await expect(menu()).toBeDisplayed();
     await expectMove(browser, "e5");
-    await expect(menu().$("aria/Close tile")).toBeEnabled();
+    await expect(menu().$("aria/Close tile")).not.toExist();
     expect(await nativeMenuPrevented()).toBe(true);
   });
 
@@ -117,7 +146,9 @@ describe("the move menu in the desktop window", () => {
     });
     await rightClick(board);
     const squareMenu = browser.$('[role="menu"][aria-label="Board tools"]');
-    await expect(squareMenu.$("button:last-child")).toHaveText("Close tile");
+    await expect(squareMenu.$("button:last-child")).toHaveText(
+      "Board appearance…",
+    );
     nativeKey("escape");
     await expect(squareMenu).not.toExist();
     await clickAt(board, {
@@ -130,7 +161,7 @@ describe("the move menu in the desktop window", () => {
     await rightClick(board);
     await expect(menu()).not.toExist();
     expect(await squareMenu.$$("button").map((item) => item.getText())).toEqual(
-      ["Flip board", "Board appearance…", "Close tile"],
+      ["Flip board", "Board appearance…"],
     );
     await expect(
       browser.$$("main svg.cg-shapes circle"),
@@ -138,12 +169,10 @@ describe("the move menu in the desktop window", () => {
     await expectMove(browser, "Nf3");
   });
 
-  it("closes the board from its menu and reopens it at the same move", async () => {
-    await rightClick(tile("Board").$("cg-board"));
-    const squareMenu = browser.$('[role="menu"][aria-label="Board tools"]');
-    await squareMenu.$("aria/Close tile").click();
+  it("closes the board with its button and reopens it at the same move", async () => {
+    await tile("Board").moveTo();
+    await tile("Board").$("aria/Close Board").click();
     await expect(tile("Board")).not.toExist();
-    await expect(squareMenu).not.toExist();
     await expectMove(browser, "e5");
 
     await choose("View", "Board");
@@ -152,24 +181,35 @@ describe("the move menu in the desktop window", () => {
     await expect(tile("Board").$("square.last-move")).toExist();
   });
 
-  it("closes just the clicked tile from the move menu or a tile background", async () => {
-    await rightClick(tile("Notation").$("button=e4"));
-    await expect(menu()).toBeDisplayed();
-    await expectMove(browser, "e5");
-    const close = '[role="menuitem"][aria-label="Close tile"]:last-child';
-    await menu().$(close).click();
-    await expect(tile("Notation")).not.toExist();
-    await expect(tile("Board").$("cg-board")).toBeDisplayed();
-    await expect(menu()).not.toExist();
-
-    await chooseBoardTool("View", "Notation");
-    await expectMove(browser, "e5");
-    await rightClick(tile("Notation").$("div:has(> ol)"));
+  it("offers only moves on a tile background, and the close button takes Enter", async () => {
+    const background = () => tile("Notation").$("div:has(> ol)");
     const tileMenu = browser.$('[role="menu"][aria-label="Tile"]');
+    await rightClick(background());
     await expect(tileMenu).toBeDisplayed();
     expect(await nativeMenuPrevented()).toBe(true);
-    await tileMenu.$(close).click();
-    await expect(tile("Notation")).not.toExist();
+    expect(await tileMenu.$$("button").map((item) => item.getText())).toEqual([
+      "Move left of",
+      "Move above",
+      "Move below",
+    ]);
+    nativeKey("escape");
+    await expect(tileMenu).not.toExist();
+
+    await browser.execute(
+      `document.querySelector('main:not([hidden]) button[aria-label="Maximize Board"]').focus();`,
+    );
+    nativeKey("tab");
+    await expect(tile("Board").$("aria/Close Board")).toBeFocused();
+    nativeKey("enter");
+    await expect(tile("Board")).not.toExist();
+    await expect(tile("Notation")).toBeDisplayed();
+
+    // A tile that has the page to itself has no place to move to.
+    await rightClick(background());
+    expect(await nativeMenuPrevented()).toBe(true);
+    await expect(tileMenu).not.toExist();
+    await choose("View", "Board");
     await expect(tile("Board").$("cg-board")).toBeDisplayed();
+    await expect(tileMenu).not.toExist();
   });
 });

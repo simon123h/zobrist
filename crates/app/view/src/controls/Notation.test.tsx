@@ -1,7 +1,7 @@
 import { type EffectCallback, useLayoutEffect, useRef, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
-import { BoardIdentity, FaceIdentity, type Game } from "../component";
+import { BoardIdentity, type Game } from "../component";
 import type { GamePicture } from "../generated/GamePicture";
 import type { NotationMove } from "../generated/NotationMove";
 import { Menu } from "./Menu";
@@ -13,9 +13,9 @@ import {
 } from "./Notation";
 import {
   annotationShortcut,
+  changeNotationView,
   containsSelection,
   currentMove,
-  notationViews,
   trainingLine,
 } from "./notationView";
 
@@ -79,6 +79,16 @@ test("annotation keys are local to the board and leave commands and composition 
   );
   expect(annotationShortcut({ ...key, key: "!", shiftKey: true })).toBe("!");
   expect(annotationShortcut({ ...key, key: "?" })).toBe("?");
+  expect(annotationShortcut({ ...key, key: "=" })).toBe("=");
+  for (const command of ["ctrlKey", "metaKey"]) {
+    const all = { ...key, key: "a", [command]: true };
+    expect(annotationShortcut(all)).toBe("after");
+    expect(annotationShortcut({ ...all, key: "A", shiftKey: true })).toBe(
+      "before",
+    );
+    expect(annotationShortcut({ ...all, key: "=" })).toBeUndefined();
+  }
+  expect(annotationShortcut({ ...key, key: "a" })).toBeUndefined();
   expect(annotationShortcut({ ...key, key: "ArrowRight" })).toBeUndefined();
   for (const modifier of [
     "ctrlKey",
@@ -98,10 +108,9 @@ test("annotation shortcuts target the selected move even in a nested variation",
 });
 
 function render(
-  face: object,
+  board: object,
   place: number[],
   notation = moves,
-  board = {},
   overrides: Partial<GamePicture> = { evaluation: "+4.23" },
 ) {
   const game: Game = {
@@ -122,9 +131,7 @@ function render(
   };
   const markup = renderToStaticMarkup(
     <BoardIdentity value={board}>
-      <FaceIdentity value={face}>
-        <NotationFace game={game} focused />
-      </FaceIdentity>
+      <NotationFace game={game} focused />
     </BoardIdentity>,
   );
   expect(game.edit).not.toHaveBeenCalled();
@@ -152,14 +159,12 @@ test("a pending comment survives a file renumbering while the board is hidden", 
   const renumbered = { file: { path: "club.pgn", number: 1 } };
   expect(hasDraft(board)).toBe(true);
   expect(hasDraft(board, true)).toBe(true);
-  expect(render({}, [0], notation, board, renumbered)).toContain(
-    "My pending edit",
-  );
+  expect(render(board, [0], notation, renumbered)).toContain("My pending edit");
   expect(hasDraft({})).toBe(false);
-  expect(render({}, [0, 0], structuredClone(notation), board)).toContain(
+  expect(render(board, [0, 0], structuredClone(notation))).toContain(
     "My pending edit",
   );
-  const stale = render({}, [0, 0], notation, board, { editRevision: 12 });
+  const stale = render(board, [0, 0], notation, { editRevision: 12 });
   expect(stale).toContain("My pending edit");
   expect(stale).toContain(
     "The game changed. Copy your draft and reopen the comment.",
@@ -253,9 +258,9 @@ test("direct editing distinguishes separate notes, including identical text on t
     'Double-click to edit comment after 1... e5 (3 of 3)">One note.</span>',
   );
   expect(markup).toContain('aria-current="true">e5!!</button>');
-  const face = {};
-  notationViews.set(face, { training: false, folded: true });
-  expect(render(face, [0, 0])).not.toContain(
+  const board = {};
+  changeNotationView(board, { training: false, folded: true });
+  expect(render(board, [0, 0])).not.toContain(
     "Double-click to edit comment after 1... c5",
   );
 });
@@ -274,62 +279,92 @@ test("an opening paragraph can be edited before the game has any moves", () => {
   );
 });
 
-test("chapter introductions and long or multiline notes have their own paragraphs, short notes stay inline", () => {
+test("a short comment before the first move stands in the text, long and multiline notes have paragraphs", () => {
   const first = move("e4", [0]);
-  first.commentsBefore = ["Chapter one", "Start here."];
+  first.commentsBefore = ["What do we play?"];
   first.commentsAfter = [
     "Best by test!",
     "Examine the central pawn structure before developing your pieces and choosing which side to castle.",
     "Two ideas:\nDefend or attack.",
   ];
   const markup = render({}, [], [first]);
-  expect(markup).toContain(
-    'Double-click to edit comment before 1. e4 (2 of 2)">Start here.</span>',
+  expect(markup).toMatch(
+    /<span [^>]*data-editable="before" title="[^"]+">What do we play\?<\/span>/,
   );
-  expect(markup.match(/data-paragraph="true"/g)).toHaveLength(4);
+  expect(markup.match(/data-paragraph="true"/g)).toHaveLength(2);
   expect(markup).toMatch(
     /<span [^>]*data-editable="after" title="[^"]+">Best by test!<\/span>/,
+  );
+  const start = { startComments: ["Chapter one"] };
+  expect(render({}, [], [first], start)).toMatch(
+    /<span [^>]*data-editable="before" title="[^"]+">Chapter one<\/span>/,
   );
 });
 
 test("training hides the solution, other branches, result and annotations only on its own tile", () => {
-  const face = {};
-  notationViews.set(face, { training: true, folded: false });
-  const hidden = render(face, [0, 2]);
+  const board = {};
+  changeNotationView(board, { training: true, folded: false });
+  const hidden = render(board, [0, 2]);
   expect(hidden).toContain("Reveal next");
-  expect(hidden).not.toContain("Edit move times");
+  expect(hidden).toContain("Exit training");
   expect(hidden).toContain('aria-current="true">e6</button>');
   expect(hidden).toContain(">e4</button>");
   expect(hidden).not.toMatch(/spoiler|!!|1–0|4\.23|>e5|>c5|>c6|>d4|>Nf3|>Nc3/);
   const other = render({}, [0, 2]);
-  expect(other).toContain("Edit move times");
+  expect(other).not.toMatch(/Reveal next|Exit training|<fieldset/);
   expect(other).toContain("Solution spoiler");
   expect(other).toContain("Opening spoiler");
   expect(other).toContain("d4!!");
   expect(other).toContain("1–0");
-  expect(render(face, [])).toContain("White to move");
-  expect(render(face, [])).not.toContain(">e4");
-  expect(render(face, [], [])).not.toContain("Initial spoiler");
+  expect(render(board, [])).toContain("White to move");
+  expect(render(board, [])).not.toContain(">e4");
+  expect(render(board, [], [])).not.toContain("Initial spoiler");
 });
 
-test("the notation shows the evaluation and the Times editor but leaves the times to the board", () => {
+const caroKann = { code: "B12", name: "Caro-Kann Defense" };
+
+test("the heading names the opening on the board, also in a game without tags", () => {
+  const named = render({}, [0], moves, { tags: [], opening: caroKann });
+  expect(named).toContain("<strong>B12</strong> Caro-Kann Defense</p>");
+  const unnamed = render({}, [], moves, { tags: [] });
+  expect(unnamed).not.toContain("<strong>");
+});
+
+test("the heading shows a code or name of the file once when the board has the same", () => {
+  const tags = [
+    { name: "White", value: "Alpha" },
+    { name: "Date", value: "2024.01.01" },
+    { name: "ECO", value: "B12" },
+    { name: "Opening", value: "Caro-Kann Defense" },
+  ];
+  const same = render({}, [0], moves, { tags, opening: caroKann });
+  expect(same).toContain(">2024.01.01</div>");
+  expect(same).toContain("<strong>B12</strong> Caro-Kann Defense</p>");
+  const kingsPawn = { code: "B00", name: "King's Pawn Game" };
+  const other = render({}, [0], moves, { tags, opening: kingsPawn });
+  expect(other).toContain(">2024.01.01 · B12 · Caro-Kann Defense</div>");
+});
+
+test("training leaves out the name of the opening", () => {
+  const board = {};
+  changeNotationView(board, { training: true, folded: false });
+  const hidden = render(board, [0], moves, { tags: [], opening: caroKann });
+  expect(hidden).not.toContain("Caro-Kann");
+});
+
+test("the notation shows the evaluation but leaves the times to the board", () => {
   const times: Partial<GamePicture> = {
     clock: { side: "black", time: "0:04:56" },
     elapsed: { side: "black", time: "0:00:04" },
   };
-  const evaluated = render(
-    {},
-    [0, 0],
-    moves,
-    {},
-    { ...times, evaluation: "+4.23" },
-  );
+  const evaluated = render({}, [0, 0], moves, {
+    ...times,
+    evaluation: "+4.23",
+  });
   expect(evaluated).toContain("Evaluation <strong>+4.23</strong>");
-  expect(evaluated).toContain('aria-label="Edit move times"');
   expect(evaluated).not.toMatch(/0:04:56|0:00:04/);
-  const timed = render({}, [0, 0], moves, {}, times);
+  const timed = render({}, [0, 0], moves, times);
   expect(timed).not.toContain("Recorded move values");
-  expect(timed).toContain('aria-label="Edit move times"');
 });
 
 test("reveal adds exactly one move along the selected line, including nested alternatives", () => {
@@ -346,34 +381,34 @@ test("reveal adds exactly one move along the selected line, including nested alt
 });
 
 test("folding keeps the selected nested variation and the line of an active draft", () => {
-  const face = {};
-  notationViews.set(face, { training: false, folded: true });
-  const folded = render(face, [0, 2]);
+  const board = {};
+  changeNotationView(board, { training: false, folded: true });
+  const folded = render(board, [0, 2]);
   expect(folded).toContain('aria-current="true">e6!!</button>');
   expect(folded).toContain("1 hidden at 1... e5");
   expect(folded).not.toContain(">c6!!</button>");
   expect(folded).toContain(">Nc6!!</button>");
-  expect(render(face, [0])).toContain("2 hidden at 1... e5");
+  expect(render(board, [0])).toContain("2 hidden at 1... e5");
   expect(containsSelection(alternative, "0", "0,2,0")).toBe(true);
   expect(containsSelection(alternative, "0", "0,3")).toBe(false);
   expect(render({}, [0])).toContain(">c6!!</button>");
 });
 
 test("expanding one branch keeps its nested alternatives folded until selected", () => {
-  const face = {};
+  const board = {};
   const expanded = { revision: 11, places: new Set(["0,0"]) };
-  notationViews.set(face, { training: false, folded: true, expanded });
-  const opened = render(face, [0]);
+  changeNotationView(board, { training: false, folded: true, expanded });
+  const opened = render(board, [0]);
   expect(opened).toContain(">c5!!</button>");
   expect(opened).toContain(">c6!!</button>");
   expect(opened).not.toContain(">e6!!</button>");
   expect(opened).toContain("1 hidden at 1... c5");
-  notationViews.set(face, {
+  changeNotationView(board, {
     training: false,
     folded: true,
     expanded: { ...expanded, revision: 10 },
   });
-  expect(render(face, [0])).not.toContain(">c5!!</button>");
+  expect(render(board, [0])).not.toContain(">c5!!</button>");
 });
 
 function quiet(
@@ -405,7 +440,7 @@ const knights = [
 function renderVariationMenuOnly(
   notation: NotationMove[],
   place: number[],
-  face = {},
+  board = {},
 ) {
   const edit = vi.fn(async () => null);
   const picture = {
@@ -420,9 +455,9 @@ function renderVariationMenuOnly(
     hasNextMove: false,
   } as unknown as GamePicture;
   const markup = renderToStaticMarkup(
-    <FaceIdentity value={face}>
+    <BoardIdentity value={board}>
       <NotationFace game={{ picture, edit }} focused variationMenuOnly />
-    </FaceIdentity>,
+    </BoardIdentity>,
   );
   return { markup, edit };
 }
@@ -437,13 +472,11 @@ test("a host with only walks and variation tools shows both lines and folds them
     /<span [^>]*role="note" data-note="0,0,0,1:after:0">Petrov<\/span>/,
   );
   expect(markup).toContain("Collapse variations outside the current line");
-  expect(markup).not.toMatch(
-    /Double-click|data-editable|Edit move times|Training/,
-  );
+  expect(markup).not.toMatch(/Double-click|data-editable|Training/);
   expect(edit).not.toHaveBeenCalled();
 
   const folded = {};
-  notationViews.set(folded, { training: false, folded: true });
+  changeNotationView(folded, { training: false, folded: true });
   const mainLine = renderVariationMenuOnly(knights, [0, 0, 0], folded).markup;
   expect(mainLine).toContain("Show variations, 1 hidden at 2... Nc6");
   expect(mainLine).not.toContain(">Nf6</button>");
@@ -452,7 +485,7 @@ test("a host with only walks and variation tools shows both lines and folds them
   ).toContain('aria-current="true">Nf6</button>');
 
   const trained = {};
-  notationViews.set(trained, { training: true, folded: false });
+  changeNotationView(trained, { training: true, folded: false });
   const untrained = renderVariationMenuOnly(knights, [0, 0, 0], trained).markup;
   expect(untrained).toContain(">Nf6</button>");
   expect(untrained).toContain("Petrov");
@@ -463,7 +496,7 @@ test("a host with only walks and variation tools shows both lines and folds them
   ).not.toContain("Notation display");
   const unplayed = renderVariationMenuOnly([], []).markup;
   expect(unplayed).toContain(">Play a move on the board.</p>");
-  expect(render({}, [], [], {}, { startComments: [] })).toContain(
+  expect(render({}, [], [], { startComments: [] })).toContain(
     ">Play a move or paste a PGN from the Edit menu.</p>",
   );
 });
@@ -481,10 +514,10 @@ test("the move menu of such a host holds only the three variation tools and send
   };
   const openMenu = () => {
     let states = 0;
-    // The open menu is the third state of the face. A right-click on the move sets it.
+    // The open menu is the second state of the face. A right-click on the move sets it.
     vi.mocked(useState).mockImplementation((...initial: unknown[]) => {
       states += 1;
-      return states === 3 ? [menu, vi.fn()] : realState(initial[0]);
+      return states === 2 ? [menu, vi.fn()] : realState(initial[0]);
     });
   };
   const entries = () => vi.mocked(Menu).mock.lastCall?.[0].entries ?? [];
@@ -492,7 +525,7 @@ test("the move menu of such a host holds only the three variation tools and send
     entries().map((entry) => ("name" in entry ? entry.name : entry));
   try {
     openMenu();
-    render({}, [0, 0, 0, 1], knights, {}, { revision: 7 });
+    render({}, [0, 0, 0, 1], knights, { revision: 7 });
     expect(names()).toEqual([
       "Promote variation",
       "Delete variation",
@@ -503,6 +536,8 @@ test("the move menu of such a host holds only the three variation tools and send
       { separator: "comment" },
       "Comment before",
       "Edit comment after",
+      { separator: "times" },
+      "Move times…",
     ]);
 
     openMenu();

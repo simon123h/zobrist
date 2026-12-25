@@ -24,6 +24,8 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 enum Asked {
     /// A read-only `querypv` lookup of this FEN with learning off.
     ChessDb(String),
+    /// A read-only `queryall` lookup of this FEN with learning off.
+    ChessDbMoves(String),
     /// A five-line evaluation lookup of this FEN.
     Lichess(String),
     /// Anything a lookup must never send.
@@ -31,10 +33,19 @@ enum Asked {
 }
 
 #[test]
-fn chessdb_returns_one_line_from_whites_view_and_remembers_it() -> TestResult {
+fn chessdb_returns_its_lines_from_whites_view_and_remembers_them() -> TestResult {
     with_site(
-        &[(200, "score:-1,depth:36,pv:g8f6|e1g1|f6e4\n")],
-        &[Asked::ChessDb(RUY_LOPEZ.into())],
+        &[
+            (200, "score:-1,depth:36,pv:g8f6|e1g1|f6e4\n"),
+            (
+                200,
+                "move:g8f6,score:-1,rank:2,note:!|move:a7a6,score:-15,rank:2,note:!",
+            ),
+        ],
+        &[
+            Asked::ChessDb(RUY_LOPEZ.into()),
+            Asked::ChessDbMoves(RUY_LOPEZ.into()),
+        ],
         || {
             for _ in 0..2 {
                 let evaluation = lookup_cloud(CloudProvider::ChessDb, RUY_LOPEZ)
@@ -43,10 +54,13 @@ fn chessdb_returns_one_line_from_whites_view_and_remembers_it() -> TestResult {
                 assert_eq!(evaluation.depth(), Some(36));
                 assert_eq!(
                     evaluation.into_lines(),
-                    vec![(
-                        CloudScore::Centipawns(1),
-                        vec!["g8f6".to_owned(), "e1g1".to_owned(), "f6e4".to_owned()]
-                    )]
+                    vec![
+                        (
+                            CloudScore::Centipawns(1),
+                            vec!["g8f6".to_owned(), "e1g1".to_owned(), "f6e4".to_owned()]
+                        ),
+                        (CloudScore::Centipawns(15), vec!["a7a6".to_owned()])
+                    ]
                 );
             }
         },
@@ -57,7 +71,10 @@ fn chessdb_returns_one_line_from_whites_view_and_remembers_it() -> TestResult {
 fn chessdb_reports_a_mate_for_black_as_a_black_win() -> TestResult {
     with_site(
         &[(200, "score:29999,depth:1,pv:d8h4")],
-        &[Asked::ChessDb(BEFORE_FOOLS_MATE.into())],
+        &[
+            Asked::ChessDb(BEFORE_FOOLS_MATE.into()),
+            Asked::ChessDbMoves(BEFORE_FOOLS_MATE.into()),
+        ],
         || {
             let evaluation = lookup_cloud(CloudProvider::ChessDb, BEFORE_FOOLS_MATE)
                 .unwrap()
@@ -78,7 +95,10 @@ fn chessdb_reports_a_mate_for_black_as_a_black_win() -> TestResult {
 fn chessdb_answers_a_drawn_endgame_from_its_tablebase() -> TestResult {
     with_site(
         &[(200, "score:0,depth:0,pv:e8d7")],
-        &[Asked::ChessDb(KING_TAKES_QUEEN.into())],
+        &[
+            Asked::ChessDb(KING_TAKES_QUEEN.into()),
+            Asked::ChessDbMoves(KING_TAKES_QUEEN.into()),
+        ],
         || {
             for _ in 0..2 {
                 let evaluation = lookup_cloud(CloudProvider::ChessDb, KING_TAKES_QUEEN)
@@ -101,7 +121,10 @@ fn chessdb_answers_a_drawn_endgame_from_its_tablebase() -> TestResult {
 fn chessdb_reports_a_tablebase_win_for_black_as_whites_loss() -> TestResult {
     with_site(
         &[(200, "score:24996,depth:-4,pv:e5e4")],
-        &[Asked::ChessDb(QUEEN_AGAINST_KING.into())],
+        &[
+            Asked::ChessDb(QUEEN_AGAINST_KING.into()),
+            Asked::ChessDbMoves(QUEEN_AGAINST_KING.into()),
+        ],
         || {
             let evaluation = lookup_cloud(CloudProvider::ChessDb, QUEEN_AGAINST_KING)
                 .unwrap()
@@ -200,7 +223,11 @@ fn a_chessdb_pause_stops_its_lookups_and_leaves_lichess_available() -> TestResul
 fn a_lichess_pause_leaves_chessdb_available() -> TestResult {
     with_site(
         &[(429, ""), (200, "score:31,depth:44,pv:e2e4|e7e5")],
-        &[Asked::Lichess(START.into()), Asked::ChessDb(START.into())],
+        &[
+            Asked::Lichess(START.into()),
+            Asked::ChessDb(START.into()),
+            Asked::ChessDbMoves(START.into()),
+        ],
         || {
             assert_eq!(
                 lookup_cloud(CloudProvider::Lichess, START),
@@ -295,6 +322,9 @@ fn asked(first: &str, headers: &[String]) -> Asked {
     match (url.path(), fields.as_slice()) {
         ("/cdb.php", [("action", "querypv"), ("board", fen), ("learn", "0")]) => {
             Asked::ChessDb((*fen).to_owned())
+        }
+        ("/cdb.php", [("action", "queryall"), ("board", fen), ("learn", "0")]) => {
+            Asked::ChessDbMoves((*fen).to_owned())
         }
         ("/api/cloud-eval", [("fen", fen), ("multiPv", "5")]) => Asked::Lichess((*fen).to_owned()),
         _ => Asked::Other(first.to_owned()),

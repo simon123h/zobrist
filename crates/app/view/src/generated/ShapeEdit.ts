@@ -2,4 +2,7 @@
 import type { Arrow } from "./Arrow";
 import type { ColoredSquare } from "./ColoredSquare";
 
+/**
+ * The JSON form of a [`ShapeEdit`].
+ */
 export type ShapeEdit = { game: number, squares: Array<ColoredSquare>, arrows: Array<Arrow>, };

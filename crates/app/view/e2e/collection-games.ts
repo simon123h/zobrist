@@ -11,25 +11,32 @@ import {
   expectSelectedCollection,
 } from "./library";
 import { removeFolder } from "./remove-folder";
+import { inWindow } from "./tiles";
 
 export const root = fileURLToPath(new URL("../../../../", import.meta.url));
 export const fixture = join(root, "crates/cli/tests/fixtures/browse.pgn");
-export const table = 'main:not([hidden]) table[aria-label="Collection games"]';
+export const table = 'main:not([hidden]) table[aria-label="Database games"]';
 
 export async function expectNumbers(
   app: WebdriverIO.Browser,
   numbers: number[],
 ) {
-  await app.waitUntil(
-    async () => {
-      const actual = await app.execute<number[], [string]>(
+  let actual: number[] = [];
+  await app
+    .waitUntil(async () => {
+      actual = await inWindow<number[]>(
+        app,
         `return Array.from(document.querySelectorAll(arguments[0]), cell => Number(cell.textContent))`,
         `${table} tbody tr td:first-child`,
       );
       return isDeepStrictEqual(actual, numbers);
-    },
-    { timeoutMsg: `Expected game numbers ${numbers.join(", ")}` },
-  );
+    })
+    .catch((cause: unknown) => {
+      throw new Error(
+        `Expected game numbers ${numbers.join(", ")}, found ${actual.join(", ") || "none"}`,
+        { cause },
+      );
+    });
 }
 
 /** Starts an app and imports the four games of the fixture into the collection at `path`. */

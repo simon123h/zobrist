@@ -14,9 +14,9 @@ const recordedLines = () =>
     .$("main:not([hidden])")
     .$$("details li")
     .map((line) => line.getText());
-const otherAssistantTab = () =>
+const otherFeedbackTab = () =>
   browser.$(
-    'header [role="tab"][aria-label="Assistant"][aria-selected="false"]',
+    'header [role="tab"][aria-label="Feedback"][aria-selected="false"]',
   );
 
 async function openPage(name: string) {
@@ -25,14 +25,14 @@ async function openPage(name: string) {
 }
 
 async function expectIndicator() {
-  await expect(entry("Assistant")).toHaveAttribute(
+  await expect(entry("Feedback")).toHaveAttribute(
     "aria-description",
     "Recording steps",
   );
-  expect(await entry("Assistant").getComputedLabel()).toBe("Assistant");
+  expect(await entry("Feedback").getComputedLabel()).toBe("Feedback");
   expect(
     await browser.execute(
-      `return getComputedStyle(document.querySelector('nav [aria-label="Assistant"]'), "::after").width;`,
+      `return getComputedStyle(document.querySelector('nav [aria-label="Feedback"]'), "::after").width;`,
     ),
   ).toBe("7px");
 }
@@ -55,14 +55,14 @@ async function copyWithKeyboard() {
 
 describe("feedback steps", () => {
   it("lists the recorded steps without a message, during the recording and after it", async () => {
-    await openPage("Assistant");
+    await openPage("Feedback");
     await expect(message()).toHaveValue("");
     await expect(recordedSteps()).not.toExist();
     await button("Record steps").click();
     await expect(button("Stop recording")).toBeDisplayed();
     await expect(recordedSteps()).not.toExist();
     await openPage("Files");
-    await openPage("Assistant");
+    await openPage("Feedback");
 
     await expect(recordedSteps()).not.toHaveAttribute("open");
     await expect(onPage("summary")).toHaveText("Recorded steps");
@@ -72,7 +72,7 @@ describe("feedback steps", () => {
     expect(await recordedLines()).toEqual(["1. Opened Files"]);
     await openPage("Tactics");
     await openPage("Settings");
-    await openPage("Assistant");
+    await openPage("Feedback");
     expect(await recordedLines()).toEqual([
       "1. Opened Files",
       "2. Opened Settings",
@@ -96,9 +96,9 @@ describe("feedback steps", () => {
 
   it("records visits between start and stop and copies them only after a choice", async () => {
     await openPage("Settings");
-    await openPage("Assistant");
+    await openPage("Feedback");
     await message().setValue("Example problem.");
-    await expect(entry("Assistant")).not.toHaveAttribute("aria-description");
+    await expect(entry("Feedback")).not.toHaveAttribute("aria-description");
     await expect(stepsChoice()).not.toExist();
     await expect(button("Clear steps")).not.toExist();
 
@@ -107,20 +107,20 @@ describe("feedback steps", () => {
     await openPage("Files");
     await openPage("Tactics");
     await browser.$("header").$("aria/New board").click();
-    await expect(browser.$("main cg-board")).toBeDisplayed();
+    await expect(browser.$("main[data-game] cg-board")).toBeDisplayed();
     await browser.$("header").$("aria/Collapse the icon bar").click();
-    await expect(entry("Assistant")).toHaveAttribute("title", "Assistant");
+    await expect(entry("Feedback")).toHaveAttribute("title", "Feedback");
     await expectIndicator();
     await browser.$("header").$("aria/Open the icon bar").click();
     await openPage("Settings");
-    await openPage("Assistant");
+    await openPage("Feedback");
     await expect(stepsChoice()).not.toExist();
     await expect(preview()).toHaveValue("Example problem.");
 
     await button("Stop recording").click();
-    await expect(entry("Assistant")).not.toHaveAttribute("aria-description");
+    await expect(entry("Feedback")).not.toHaveAttribute("aria-description");
     await openPage("Files");
-    await openPage("Assistant");
+    await openPage("Feedback");
     await expect(stepsChoice()).not.toBeSelected();
     await expect(preview()).toHaveValue("Example problem.");
 
@@ -141,13 +141,13 @@ describe("feedback steps", () => {
     await expect(copyStatus()).toHaveText("");
   });
 
-  it("clears the steps in every Assistant tab and starts again without them", async () => {
-    await openPage("Assistant");
+  it("clears the steps in every Feedback tab and starts again without them", async () => {
+    await openPage("Feedback");
     await message().setValue("First example.");
     await button("Record steps").click();
     await expect(preview()).toHaveValue("First example.");
     await openPage("Files");
-    await openPage("Assistant");
+    await openPage("Feedback");
     await button("Stop recording").click();
     await expect(stepsChoice()).not.toBeSelected();
     await stepsChoice().click();
@@ -158,9 +158,9 @@ describe("feedback steps", () => {
 
     await browser.execute(
       'arguments[0].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));',
-      await entry("Assistant").getElement(),
+      await entry("Feedback").getElement(),
     );
-    await otherAssistantTab().click();
+    await otherFeedbackTab().click();
     await expect(message()).toHaveValue("");
     await message().setValue("Second example.");
     await expect(stepsChoice()).not.toBeSelected();
@@ -170,7 +170,7 @@ describe("feedback steps", () => {
     await expect(button("Clear steps")).not.toExist();
     await expect(button("Record steps")).toBeFocused();
 
-    await otherAssistantTab().click();
+    await otherFeedbackTab().click();
     await expect(message()).toHaveValue("First example.");
     await expect(preview()).toHaveValue("First example.");
     await expect(stepsChoice()).not.toExist();
@@ -178,8 +178,8 @@ describe("feedback steps", () => {
 
     await button("Record steps").click();
     await openPage("Settings");
-    // The preview tab now shows Settings, so the entry returns to the second Assistant tab.
-    await openPage("Assistant");
+    // The preview tab now shows Settings, so the entry returns to the second Feedback tab.
+    await openPage("Feedback");
     await expect(message()).toHaveValue("Second example.");
     await button("Stop recording").click();
     await expect(stepsChoice()).not.toBeSelected();

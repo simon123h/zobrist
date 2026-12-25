@@ -18,6 +18,7 @@ import { expectText } from "./expect-text";
 import { pick } from "./file-picker";
 import { nativeKey } from "./native-key";
 import { nativeClick } from "./native-pointer";
+import { inWindow } from "./tiles";
 
 const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
@@ -28,7 +29,7 @@ const fileText = () => readFileSync(file, "utf8");
 const names = ["White", "Black", "Event", "Site", "Date", "Round"] as const;
 type Name = (typeof names)[number];
 
-const board = () => browser.$("main cg-board");
+const board = () => browser.$("main[data-game] cg-board");
 const form = () => browser.$("dialog:modal form");
 const gameMenu = () => browser.$("main:not([hidden])").$("button=Game");
 const closeButton = () => form().$("button=Close");
@@ -216,7 +217,7 @@ describe("the data of a game", () => {
     expect(await lineColor("White")).toBe("#414c51");
     expect(
       (await dialog.getCSSProperty("border-bottom-color")).parsed.hex,
-    ).toBe("#343c41");
+    ).toBe("#3e474b");
     const formBottom =
       (await form().getLocation("y")) + (await form().getSize("height"));
     const lastButtonBottom = (await closeButton().getLocation("y")) + 28;
@@ -462,12 +463,16 @@ describe("the data of a game", () => {
     expect(await saveButton().getSize("height")).toBe(28);
     expect(await cancelButton().getSize("height")).toBe(28);
     const save = await saveButton().getLocation();
-    expect(save.x).toBe(await choice().getLocation("x"));
+    // Save ends where the right column of fields ends, and Cancel stands before it.
+    expect(save.x + (await saveButton().getSize("width"))).toBeCloseTo(
+      (await field("Black").getLocation("x")) +
+        (await field("Black").getSize("width")),
+    );
     expect(save.y - (await choice().getLocation("y")) - 28).toBeCloseTo(12);
     expect(
-      (await cancelButton().getLocation("x")) -
-        save.x -
-        (await saveButton().getSize("width")),
+      save.x -
+        (await cancelButton().getLocation("x")) -
+        (await cancelButton().getSize("width")),
     ).toBeCloseTo(8);
     await expect(board().$("piece.anim")).not.toExist();
     const picture = await browser.saveScreenshot(
@@ -494,7 +499,7 @@ describe("the data of a game", () => {
     ).toHaveText("d4");
     const firstGame = '[White "Gamma"]\n\n1. e4 *\n';
 
-    await browser.$("aria/Save as new game").click();
+    await chooseBoardTool("Game", "Save as new game");
     await expect(saveButton()).toBeDisplayed();
     await cancelButton().click();
     expect(await form().isDisplayed()).toBe(false);
@@ -633,8 +638,22 @@ describe("the data of a game", () => {
       "Result",
     ]);
     expect(await dialog.$$("button").map((button) => button.getText())).toEqual(
-      ["Existing PGN…", "New PGN…", "Save", "Cancel"],
+      ["Existing PGN…", "New PGN…", "Cancel", "Save"],
     );
+    // The page behind gets darker also in the dark theme, and the last button is the main one.
+    const colours = await inWindow<string[]>(
+      browser,
+      `const dialog = document.querySelector("dialog:modal");
+       return [
+         getComputedStyle(dialog, "::backdrop"),
+         ...[...dialog.querySelectorAll("button")].slice(-2).map((button) => getComputedStyle(button)),
+       ].map((style) => style.backgroundColor);`,
+    );
+    expect(colours).toEqual([
+      "rgba(0, 0, 0, 0.45)",
+      "rgb(34, 41, 45)",
+      "rgb(121, 215, 193)",
+    ]);
     await expect(notation.$("[aria-current]")).toHaveText("e4");
     expect(await notation.getLocation()).toEqual(location);
     await expect(
@@ -665,7 +684,7 @@ describe("the data of a game", () => {
 
   it("saves a move and edited game data in place for a game opened from PGN files", async () => {
     const first = browser.$("main:not([hidden]) table tbody tr:first-child");
-    await first.click();
+    await nativeClick(browser, first, "double");
     const selected = () =>
       browser.$('header [role="tab"][data-board-tab][aria-selected="true"]');
     await expectText(() => selected(), "Alpha - Beta");

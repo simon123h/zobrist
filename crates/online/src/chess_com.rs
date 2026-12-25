@@ -54,17 +54,27 @@ pub fn chess_com_games_for_import(
 }
 
 /// The ID that Chess.com gives a game, such as `live/123`, from the `Link` tag of its export.
-/// Live and daily games are numbered separately.
+/// Older exports number live and daily games separately. Newer ones hold a UUID instead.
 pub const CHESS_COM_GAME: GameKey = GameKey(&[("Link", chess_com_id)]);
 
 fn chess_com_id(link: &str) -> Option<Cow<'_, str>> {
     let path = link.strip_prefix("https://www.chess.com/")?;
-    let (kind, number) = path
+    let (kind, id) = path
         .strip_prefix("game/")
         .and_then(|rest| rest.split_once('/'))
         .or_else(|| path.split_once("/game/"))?;
-    let canonical = number.parse::<NonZeroU64>().ok()?.to_string() == number;
-    (matches!(kind, "live" | "daily") && canonical).then(|| format!("{kind}/{number}").into())
+    let numbered = id
+        .parse::<NonZeroU64>()
+        .is_ok_and(|number| number.to_string() == id);
+    (matches!(kind, "live" | "daily") && (numbered || is_uuid(id)))
+        .then(|| format!("{kind}/{id}").into())
+}
+
+fn is_uuid(id: &str) -> bool {
+    id.split('-').map(str::len).eq([8, 4, 4, 4, 12])
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f' | b'-'))
 }
 
 fn archive_path(username: &str, month: &str) -> io::Result<String> {
@@ -160,7 +170,7 @@ mod tests {
 
     use super::*;
 
-    // Both games carry the same number, because live and daily games are counted separately.
+    // Both games carry the same ID, because live and daily games are counted separately.
     const ARCHIVE: &str = r#"[Event "Live Chess"]
 [Site "Chess.com"]
 [Date "2024.02.03"]
@@ -181,7 +191,7 @@ mod tests {
 [StartTime "18:04:05"]
 [EndDate "2024.02.03"]
 [EndTime "18:05:06"]
-[Link "https://www.chess.com/game/live/100000000001"]
+[Link "https://www.chess.com/game/live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b"]
 
 1. e4 {[%clk 0:03:01.9]} 1... e5 {[%clk 0:03:01.1]} 2. Qh5 {[%clk 0:03:00.2]} 2... Nc6 {[%clk 0:02:58]} 3. Bc4 {[%clk 0:02:59.7]} 3... Nf6 {[%clk 0:02:57.4]} 4. Qxf7# {[%clk 0:02:58.8]} 1-0
 
@@ -196,7 +206,7 @@ mod tests {
 [TimeControl "1/259200"]
 [Termination "Game drawn by agreement"]
 [EndDate "2024.02.10"]
-[Link "https://www.chess.com/game/daily/100000000001"]
+[Link "https://www.chess.com/game/daily/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b"]
 
 1. d4 {[%clk 71:59:12]} 1... d5 {[%clk 70:01:33]} 1/2-1/2
 "#;
@@ -271,8 +281,14 @@ mod tests {
         assert_eq!(
             games,
             [
-                (Some("live/100000000001".to_owned()), 7),
-                (Some("daily/100000000001".to_owned()), 2)
+                (
+                    Some("live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b".to_owned()),
+                    7
+                ),
+                (
+                    Some("daily/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b".to_owned()),
+                    2
+                )
             ]
         );
         Ok(())
@@ -298,10 +314,13 @@ mod tests {
 
     #[test]
     fn one_bad_game_rejects_the_whole_archive() {
-        let live = "https://www.chess.com/game/live/100000000001";
+        let live = "https://www.chess.com/game/live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b";
         for archive in [
             ARCHIVE.replace(&format!("[Link \"{live}\"]\n"), ""),
-            ARCHIVE.replace(live, "https://example.invalid/game/live/100000000001"),
+            ARCHIVE.replace(
+                live,
+                "https://example.invalid/game/live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b",
+            ),
             ARCHIVE.replace("5 {[%clk 70:01:33]} 1/2-1/2", "5"),
             ARCHIVE.replace("5 {[%clk 70:01:33]} 1/2-1/2", "5 {[%clk 70:"),
             ARCHIVE.replace("1... d5", "1... Ke4"),
@@ -331,6 +350,14 @@ mod tests {
             ("https://www.chess.com/live/game/42", "live/42"),
             ("https://www.chess.com/game/daily/42", "daily/42"),
             ("https://www.chess.com/daily/game/42", "daily/42"),
+            (
+                "https://www.chess.com/game/live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b",
+                "live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b",
+            ),
+            (
+                "https://www.chess.com/game/daily/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b",
+                "daily/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b",
+            ),
         ] {
             assert_eq!(id(link)?.as_deref(), Some(expected), "{link}");
         }
@@ -343,6 +370,10 @@ mod tests {
             "https://www.chess.com/game/live/042",
             "https://www.chess.com/game/live/+42",
             "https://www.chess.com/game/live/42/analysis",
+            "https://www.chess.com/game/live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1",
+            "https://www.chess.com/game/live/0B1C2D3E-4F50-11EF-8A9B-6C7D8E9F0A1B",
+            "https://www.chess.com/game/live/0b1c2d3e-4f5-011ef-8a9b-6c7d8e9f0a1b",
+            "https://www.chess.com/game/live/0b1c2d3e-4f50-11ef-8a9b-6c7d8e9f0a1b?move=3",
             "https://www.chess.com/game/live/42?move=3",
             "https://www.chess.com/game/computer/42",
             "https://www.chess.com/analysis/game/42",

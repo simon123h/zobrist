@@ -1,10 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempDisposableSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@wdio/globals";
@@ -14,6 +8,7 @@ import { expectText } from "./expect-text";
 import { pick } from "./file-picker";
 import { documentTab } from "./library";
 import { expectRecent } from "./recent-files";
+import { temporaryFolder } from "./remove-folder";
 
 const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
@@ -43,7 +38,7 @@ async function drop(
 
 describe("dropping files on the window", () => {
   it("opens a PGN from the board or Files and explains each refused drop", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const club = join(work.path, "Club", "Final.PGN");
     const league = join(work.path, "League.pgn");
     const first = join(work.path, "A.pgn");
@@ -73,7 +68,7 @@ describe("dropping files on the window", () => {
       const selection = () =>
         app.$('main:not([hidden]) section[aria-label="Selection"]');
       const collection = () =>
-        app.$('main:not([hidden]) section[aria-label="Collection"]');
+        app.$('main:not([hidden]) section[aria-label="Files and folders"]');
       const status = () => collection().$('[role="status"]');
       const tab = () => app.$('header [role="tab"][data-board-tab]');
       const move = () =>
@@ -115,7 +110,7 @@ describe("dropping files on the window", () => {
 
       await app.$("header").$("aria/New board").click();
       await showBoardTile("Comments", app);
-      const board = app.$("main:not([hidden]) cg-board");
+      const board = app.$("main[data-game]:not([hidden]) cg-board");
       await expect(board).toBeDisplayed();
       await clickSquare("e2", app);
       await clickSquare("e4", app);
@@ -159,10 +154,6 @@ describe("dropping files on the window", () => {
       for (const { paths, message } of [
         { paths: [first, second], message: "Drop one PGN file at a time." },
         { paths: [first, notes], message: "Drop one PGN file at a time." },
-        {
-          paths: [archive],
-          message: "Choose Open folder… in Files to open a folder.",
-        },
         { paths: [notes], message: "Drop a file with the .pgn extension." },
       ]) {
         await drop(app, paths, true);
@@ -186,11 +177,22 @@ describe("dropping files on the window", () => {
       await showFiles();
       await expect(status()).not.toExist();
       await expectRecent(app, [league, club]);
+
+      // A folder opens too, even one with the name of a PGN file.
+      await drop(app, [archive]);
+      await expect(
+        selection().$(`button[title="${join(archive, "game.pgn")}"]`),
+      ).toBeDisplayed();
+      await showFiles();
+      await expect(
+        collection().$(`button[title="${archive}"]`),
+      ).toBeDisplayed();
+      await expect(status()).not.toExist();
     });
   }).timeout(90_000);
 
   it("keeps the player name being edited when a PGN is dropped", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const club = join(work.path, "Club.pgn");
     writeFileSync(club, game);
     await withDesktopApp(join(work.path, "data"), async (app) => {
@@ -212,7 +214,7 @@ describe("dropping files on the window", () => {
   });
 
   it("keeps opening the selected file when a drop is refused", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const club = join(work.path, "Club.pgn");
     const league = join(work.path, "League.pgn");
     writeFileSync(club, game);
@@ -226,7 +228,7 @@ describe("dropping files on the window", () => {
       }
       await app.$("nav").$("aria/Files").click();
       const clubEntry = await app
-        .$('section[aria-label="Collection"]')
+        .$('section[aria-label="Files and folders"]')
         .$(`button[title="${club}"]`);
       // Deliver both actions in one turn, before the window can receive the read's answer.
       await app.execute(
@@ -239,7 +241,7 @@ describe("dropping files on the window", () => {
       );
       await expect(
         app.$(
-          'main:not([hidden]) section[aria-label="Collection"] [role="status"]',
+          'main:not([hidden]) section[aria-label="Files and folders"] [role="status"]',
         ),
       ).toHaveText("Drop one PGN file at a time.");
       await documentTab(app, club).click();

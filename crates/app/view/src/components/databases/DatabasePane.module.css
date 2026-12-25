@@ -51,6 +51,19 @@
   background-color: var(--top-bar-background-color);
 }
 
+.title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--top-bar-name-weight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title ~ div {
+  margin-left: auto;
+}
+
 .tabs {
   align-self: stretch;
   font-size: var(--analysis-subtitle-size);
@@ -236,7 +249,7 @@ th .year[aria-pressed="true"] {
   display: none;
 }
 
-/* In a low tile the panel scrolls, so the moves and the games below them always keep a row. */
+/* In a low tile the panel scrolls, so the moves and the games always keep a row. */
 .content[data-split="true"] {
   display: flex;
   flex-direction: column;
@@ -245,21 +258,70 @@ th .year[aria-pressed="true"] {
 .content[data-split="true"] > * {
   flex: none;
 }
+.content > .split {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: calc(6.5 * var(--list-row-height));
+}
+/* The border lies over the edges of both lists, so it takes no room from them. */
+.split > hr {
+  flex: none;
+  z-index: 2;
+  height: calc(2 * var(--tab-strip-gap) + 1px);
+  margin: calc(-1 * var(--tab-strip-gap)) 0;
+}
 /* A long list of moves gives up its height before the games do. */
-.content > .movesArea {
+.split > .movesArea {
   flex: 0 99 auto;
   min-height: calc(3 * var(--list-row-height));
   overflow-y: auto;
 }
+.split > .gamesArea,
 .content > .gamesArea {
   display: flex;
   flex-direction: column;
   flex: 1 1 calc(5.5 * var(--list-row-height));
   min-height: calc(3.5 * var(--list-row-height));
+}
+.content > .gamesArea {
   border-top: 1px solid var(--list-line-color);
 }
-.content > .gamesArea:has(aside) {
+:is(.split, .content) > .gamesArea:has(aside) {
   flex-basis: calc(10 * var(--list-row-height));
+}
+.split[data-below="true"] > .movesArea {
+  flex: var(--moves-below) 1 0;
+  min-height: calc(2 * var(--list-row-height));
+}
+.split[data-below="true"] > .gamesArea {
+  flex: calc(100 - var(--moves-below)) 1 0;
+}
+@container tile (min-width: 560px) and (min-aspect-ratio: 8 / 5) {
+  .content[data-split="true"] {
+    flex-basis: calc(4 * var(--list-row-height));
+  }
+  .content > .split {
+    flex-direction: row;
+    min-height: calc(3.5 * var(--list-row-height));
+  }
+  .split > hr {
+    width: calc(2 * var(--tab-strip-gap) + 1px);
+    height: auto;
+    margin: 0 calc(-1 * var(--tab-strip-gap));
+  }
+  .split[data-below] > .movesArea {
+    flex: var(--moves-beside, 42) 1 0;
+    min-width: 0;
+    min-height: 0;
+    padding-right: var(--tab-strip-gap);
+  }
+  .split[data-below] > .gamesArea {
+    flex: calc(100 - var(--moves-beside, 42)) 1 0;
+    min-width: 0;
+    min-height: 0;
+    padding-left: var(--tab-strip-gap);
+  }
 }
 
 .paging {

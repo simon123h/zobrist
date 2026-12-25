@@ -1,4 +1,5 @@
 import {
+  type App,
   type BoardPlace,
   type Game,
   type GameSequence,
@@ -17,6 +18,8 @@ import type { Response } from "../generated/Response";
 import type { SaveGameAnswer } from "../generated/SaveGameAnswer";
 import type { Side } from "../generated/Side";
 import { answersOnTheirWay, ask } from "../ipc";
+import type { Opponent } from "./EnginePlay";
+import type { GuessTraining } from "./GuessMoves";
 import type { PositionSetup } from "./positionSetup";
 
 /** The value of a tag of the game, or the empty text when the game has no such tag. */
@@ -24,11 +27,14 @@ export function tagValue(picture: GamePicture, name: EditableTag) {
   return picture.tags.find((tag) => tag.name === name)?.value ?? "";
 }
 
+/** The name of a game until it has both players. */
+export const unnamedGame = "New game";
+
 /** The names of the two players as soon as the game has both. */
 export function tabName(picture: GamePicture) {
   const white = tagValue(picture, "White");
   const black = tagValue(picture, "Black");
-  return white !== "" && black !== "" ? `${white} - ${black}` : "New game";
+  return white !== "" && black !== "" ? `${white} - ${black}` : unnamedGame;
 }
 
 /** Why Rust did not save a game. */
@@ -38,6 +44,7 @@ export type PositionPanelState = (
   | { type: "openingSetup" }
   | { type: "setup"; draft: PositionSetup }
   | { type: "paste"; text: string; combined?: boolean; problem?: string }
+  | { type: "guess"; training: GuessTraining }
 ) & { status?: "pending" | "refused" };
 
 export type RecentGame = {
@@ -47,7 +54,26 @@ export type RecentGame = {
   target: Extract<Request, { type: "OpenGame" | "OpenDatabaseGame" }>;
 };
 
+/** A pasted text whose first game is on the board, until its games are saved or dismissed. */
+export type PastedText = {
+  /** All games of the text, also the one on the board. */
+  games: number;
+} & (
+  | { kind: "Offered"; text: string; problem?: string }
+  | { kind: "Saving" }
+  | { kind: "Saved"; path: string; problem: string | null }
+);
+
+/** What a board keeps of the text that it was opened from. */
+export function pastedText(text: string, further: number) {
+  return further > 0
+    ? ({ kind: "Offered", text, games: further + 1 } as const)
+    : undefined;
+}
+
 export type Tab = {
+  /** The sample game of the guided tour, which a restart must not bring back. */
+  sample?: boolean;
   /** Only a board started blank can return to its initial state through Undo. */
   fresh?: boolean;
   pasteDraft?: string;
@@ -59,9 +85,13 @@ export type Tab = {
   /** Only untouched copies can be replaced while browsing. */
   keepCopy?: boolean;
   bottomSide: Side;
+  /** Without a choice for this board it follows the board settings. */
   repertoireHints?: boolean;
   panel?: PositionPanelState | undefined;
+  /** The engine that this board plays against. */
+  opponent?: Opponent | undefined;
   openingProblem?: string | null | undefined;
+  pasted?: PastedText | undefined;
   gameData: "closed" | "open" | "openToSave";
   /** The last save, when it was refused and the game has not changed since. */
   refusedSave?: SaveRefusal;
@@ -75,6 +105,45 @@ export type DocumentTab = {
   /** A list opened in a pane keeps its own identity even when both panes show the same file. */
   key?: string;
 };
+
+/** All boards, the last used one first. */
+function boardsByUse({ tabs, shownTab, usedBoards = [] }: Shown) {
+  const latest = new Set([
+    shownTab,
+    ...usedBoards,
+    ...tabs.map(({ game }) => game).reverse(),
+  ]);
+  return [...latest].flatMap(
+    (game) => tabs.find((tab) => tab.game === game) ?? [],
+  );
+}
+
+/** The board the player used last, unless nothing was ever done on it. */
+export function lastBoard(shown: Shown) {
+  return boardsByUse(shown).find(
+    ({ picture }) =>
+      picture.notation.length > 0 || picture.unsaved || picture.file,
+  );
+}
+
+/**
+ * The boards that can take a game from a list, the last used one first. Boards of the same name
+ * are numbered in the order of their tabs. A board that is set up, trains or plays takes none.
+ */
+export function receivingBoards(shown: Shown) {
+  return boardsByUse(shown)
+    .filter(
+      ({ panel, opponent }) =>
+        !panel && (!opponent || opponent.state.type === "over"),
+    )
+    .map((tab) => {
+      const name = tabName(tab.picture);
+      const place = shown.tabs
+        .filter(({ picture }) => tabName(picture) === name)
+        .indexOf(tab);
+      return { tab, name: place > 0 ? `${name} (${place + 1})` : name };
+    });
+}
 
 export function documentKey(document: DocumentTab) {
   return document.key ?? document.path;
@@ -116,6 +185,8 @@ export type Shown = {
   shownTab: Tab["game"] | undefined;
   /** Previously focused tabs, most recent first, for returning after a page closes. */
   awayFrom?: readonly TabKey[] | undefined;
+  /** Boards that had the focus before, most recent first. Lists and pages do not count. */
+  usedBoards?: readonly number[];
   /** A tab stands in one pair at most. The pair of the focused tab fills the window. */
   pairs?: readonly Pair[] | undefined;
   /** Splitting fixes the strip order. Lists in Back stay mounted but leave the strip. */
@@ -138,6 +209,7 @@ export type Change =
   | {
       type: "openTab";
       fresh?: boolean;
+      sample?: boolean;
       databaseTarget?: DatabaseGameTarget | undefined;
       game: number;
       picture: GamePicture;
@@ -150,9 +222,14 @@ export type Change =
       replace?: number;
       fromDocument?: string;
       openingProblem?: string | null;
+      pasted?: PastedText | undefined;
+      bottomSide?: Side;
+      opponent?: Opponent;
     }
   | ({ type: "deletedGame" } & GameFile)
   | { type: "setPanel"; game: number; panel: PositionPanelState | undefined }
+  /** Without a state the board plays against the engine no more. */
+  | { type: "setOpponent"; game: number; state: Opponent["state"] | undefined }
   | { type: "showTab"; game: number }
   | { type: "showPageTab"; id: number }
   | { type: "toggleSplit" }
@@ -168,7 +245,8 @@ export type Change =
   | { type: "separate"; key: TabKey }
   | { type: "resizePair"; key: TabKey; share: number }
   | { type: "turnBoard"; game: number }
-  | { type: "toggleRepertoireHints"; game: number }
+  | { type: "setPasted"; game: number; pasted: PastedText | undefined }
+  | { type: "setRepertoireHints"; game: number; shown: boolean }
   | { type: "setGameData"; game: number; gameData: Tab["gameData"] }
   | {
       type: "drawPicture";
@@ -579,8 +657,21 @@ function withoutCloseAfterSave(shown: Shown): Shown {
   return rest;
 }
 
+/** Remembers the board that lost the focus and forgets boards that are closed. */
+function withUsedBoards(before: Shown, next: Shown): Shown {
+  if (before.tabs === next.tabs && before.shownTab === next.shownTab)
+    return next;
+  const { usedBoards = [], ...rest } = next;
+  const left = before.shownTab === next.shownTab ? undefined : before.shownTab;
+  const used = [
+    ...(left === undefined ? [] : [left]),
+    ...usedBoards.filter((game) => game !== left),
+  ].filter((game) => next.tabs.some((tab) => tab.game === game));
+  return used.length ? { ...rest, usedBoards: used } : rest;
+}
+
 export function apply(shown: Shown, change: Change): Shown {
-  const next = withChange(shown, change);
+  const next = withUsedBoards(shown, withChange(shown, change));
   const tab = next.tabs.find(({ game }) => game === next.closesAfterSave);
   // The save form closes after a save and after a cancel. Only a save leaves no changes.
   const waits = tab && (tab.gameData === "openToSave" || !tab.picture.unsaved);
@@ -670,7 +761,14 @@ function withChange(shown: Shown, change: Change): Shown {
       const opened = {
         ...newTab(change),
         ...(change.fresh && { fresh: true }),
+        ...(change.sample && { sample: true }),
+        ...(change.bottomSide && { bottomSide: change.bottomSide }),
+        ...(change.opponent && {
+          opponent: change.opponent,
+          bottomSide: change.opponent.side,
+        }),
         openingProblem: change.openingProblem,
+        pasted: change.pasted,
         sequence: change.sequence,
         sourceView:
           change.target && "document" in change.target
@@ -704,8 +802,10 @@ function withChange(shown: Shown, change: Change): Shown {
             tab === replaced
               ? {
                   ...opened,
-                  bottomSide: tab.bottomSide,
-                  ...(tab.repertoireHints && { repertoireHints: true }),
+                  bottomSide: change.opponent?.side ?? tab.bottomSide,
+                  ...(tab.repertoireHints !== undefined && {
+                    repertoireHints: tab.repertoireHints,
+                  }),
                 }
               : tab,
           ),
@@ -724,6 +824,12 @@ function withChange(shown: Shown, change: Change): Shown {
           !change.panel && {
             pasteDraft: tab.panel.status === "pending" ? "" : tab.panel.text,
           }),
+      }));
+    case "setOpponent":
+      return withChangedTab(shown, change.game, (tab) => ({
+        ...tab,
+        opponent: change.state &&
+          tab.opponent && { ...tab.opponent, state: change.state },
       }));
     case "showTab":
       return focusOn(shown, { board: change.game });
@@ -818,10 +924,15 @@ function withChange(shown: Shown, change: Change): Shown {
         ...tab,
         bottomSide: tab.bottomSide === "white" ? "black" : "white",
       }));
-    case "toggleRepertoireHints":
+    case "setPasted":
       return withChangedTab(shown, change.game, (tab) => ({
         ...tab,
-        repertoireHints: !tab.repertoireHints,
+        pasted: change.pasted,
+      }));
+    case "setRepertoireHints":
+      return withChangedTab(shown, change.game, (tab) => ({
+        ...tab,
+        repertoireHints: change.shown,
       }));
     case "drawPicture":
       if (change.from !== undefined) {
@@ -1173,16 +1284,30 @@ export type SaveTool =
   | "ConfirmSave"
   | "ConfirmDatabase";
 
+/** Whether the game has a place in a PGN file or a database, which Save writes again. */
+export function savesInPlace(picture: GamePicture) {
+  return picture.file !== null || picture.databaseNumber !== undefined;
+}
+
 export function canSave(picture: GamePicture, tool: SaveTool) {
   return (
     picture.unsaved ||
-    picture.canSaveCopy ||
-    (tool !== "Save" && picture.file !== null)
+    (tool === "Save"
+      ? !!picture.canSaveCopy && !savesInPlace(picture)
+      : picture.canSaveCopy || picture.file !== null)
   );
 }
 
+/** Tells the other pages where a save has written the game. */
+export function tellSaved(app: App, picture: GamePicture, picked?: string) {
+  const { file, database } = picture;
+  if (file)
+    app.tell("gamesWritten", { path: file.path, ...(picked && { picked }) });
+  else if (database) app.tell("databaseWritten", { path: database });
+}
+
 /**
- * Save updates a PGN game in place. Appending a copy always requires a confirmed destination.
+ * Save updates a game in its place. Appending a copy always requires a confirmed destination.
  */
 export async function save(
   game: number,
@@ -1217,7 +1342,7 @@ export async function save(
     return false;
   }
   let answer: SaveGameAnswer | null;
-  if (tool === "Save" && picture.file !== null) {
+  if (tool === "Save" && savesInPlace(picture)) {
     ({ answer } = await ask({ type: "SaveGame", game }));
   } else if (!confirming) {
     change({ type: "setGameData", game, gameData: "openToSave" });
@@ -1260,6 +1385,8 @@ const refusedSaves: Record<GameFileRefusal, string> = {
   fileChanged:
     "The file changed since this game was opened. Save it as a new game.",
   changeInProgress: "Another change to this file is still running. Try again.",
+  partlyRead:
+    "Only a part of this game could be read, and saving would delete the rest from the file. Save it as a new game.",
   cannotReplace: "The game cannot be replaced in its file.",
   cannotWrite: "The file cannot be written.",
 };

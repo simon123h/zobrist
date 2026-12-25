@@ -54,15 +54,10 @@ const pointOnScreen = `
   return "";
 `;
 
-/**
- * Clicks a point of the target with the real pointer. The driver's click only dispatches a `click`
- * event and then focuses the target: it sends no press and no `dblclick`, `auxclick` or `contextmenu`.
- */
-export async function nativeClick(
-  app: WebdriverIO.Browser,
-  target: Target,
-  kind: keyof typeof clicks = "left",
-) {
+let lastDoubleClick = 0;
+
+/** Waits for a point of the target that the pointer can reach, and answers its place on the screen. */
+async function placeOf(app: WebdriverIO.Browser, target: Target) {
   await target.waitForExist();
   const element = await target.getElement();
   let place = "";
@@ -73,7 +68,31 @@ export async function nativeClick(
     },
     { timeoutMsg: `The pointer cannot reach ${String(element.selector)}` },
   );
-  nativePointer("move", ...place.split(" "), "click", ...clicks[kind]);
+  return place.split(" ");
+}
+
+/** Moves the real pointer to the target. The driver's `moveTo` only sends events, so no `:hover` applies. */
+export async function nativeHover(app: WebdriverIO.Browser, target: Target) {
+  nativePointer("move", ...(await placeOf(app, target)));
+}
+
+/**
+ * Clicks a point of the target with the real pointer. The driver's click only dispatches a `click`
+ * event and then focuses the target: it sends no press and no `dblclick`, `auxclick` or `contextmenu`.
+ */
+export async function nativeClick(
+  app: WebdriverIO.Browser,
+  target: Target,
+  kind: keyof typeof clicks = "left",
+) {
+  const place = await placeOf(app, target);
+  // WebKit counts quick presses in one place together, so a double-click right after another
+  // would be its third and fourth click and send no `dblclick`.
+  if (kind === "double") {
+    await app.pause(Math.max(0, lastDoubleClick + 1000 - Date.now()));
+  }
+  nativePointer("move", ...place, "click", ...clicks[kind]);
+  if (kind === "double") lastDoubleClick = Date.now();
 }
 
 /**

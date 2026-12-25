@@ -167,7 +167,7 @@
 
 .stateRow {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(max-content, 1fr) auto auto;
   align-items: center;
   gap: var(--collection-gap);
   width: 100%;
@@ -199,14 +199,6 @@
 .confirmation {
   width: min(var(--dialog-width), 90vw);
   padding: var(--collection-gap);
-  border: 1px solid var(--button-line-color);
-  border-radius: var(--entry-corner-radius);
-  background: var(--background-color);
-  color: inherit;
-}
-
-.confirmation::backdrop {
-  background: color-mix(in srgb, var(--text-color) 25%, transparent);
 }
 
 .confirmationActions {
@@ -216,9 +208,8 @@
   margin-top: var(--list-gap-above);
 }
 
-.button.confirmButton {
-  background: var(--text-color);
-  color: var(--background-color);
+.confirmButton {
+  composes: mainButton from global;
 }
 
 /* The columns take their widths from the head row. */

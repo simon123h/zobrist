@@ -3,23 +3,40 @@ name: release
 on:
   push:
     branches: [main]
+  # Builds the release files of main once a night, because a draft of the release PR does not.
+  schedule:
+    - cron: "17 2 * * *"
+      timezone: Europe/Zurich
   # Proves the build of the release files before a tag exists. Only the release PR changes
   # CHANGELOG.md.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - .github/workflows/release.yml
       - release-plz.toml
       - crates/app/tauri.conf.json
+      - crates/app/icons/**
+      - scripts/check-release.py
       - CHANGELOG.md
 
 permissions: {}
+
+# Each merge to main updates the release PR and makes its earlier builds useless. A run on main can
+# publish a release, so none is cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Marking the draft of the release PR as ready updates it as well. That new commit starts every
+  # check, and each later merge to main starts them again.
   release-pr:
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'push'
+      || (github.event.action == 'ready_for_review' && startsWith(github.head_ref, 'release-plz-'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # A token of the release app writes the branch and the PR, so that the checks run on the
@@ -27,11 +44,13 @@ jobs:
     permissions:
       contents: read
     concurrency:
-      group: release-plz-${{ github.ref }}
+      group: release-plz
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Empty on a push, which checks out the pushed commit.
+          ref: ${{ github.event.pull_request.base.ref }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -77,24 +96,41 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # Builds the two release files, from the tag on a release and from the pull request otherwise.
+  # Builds the release files of each system: from the tag on a release, from main at night and from
+  # the pull request otherwise. Nothing is published unless all three systems succeed.
   # The job runs the build scripts of every dependency, so its token can only read.
   build:
+    name: build (${{ matrix.os }})
     needs: release
-    # The release job is skipped on a pull request. Without !cancelled() a skipped need would
-    # skip this job as well.
+    # The release job runs on a push alone. Without !cancelled() a skipped need would skip this job
+    # as well.
     if: >-
       !cancelled()
-      && (github.event_name == 'pull_request'
+      && (github.event_name == 'schedule'
+        || (github.event_name == 'pull_request'
+          && github.event.action != 'ready_for_review'
+          && !(github.event.pull_request.draft && startsWith(github.head_ref, 'release-plz-')))
         || (needs.release.result == 'success' && needs.release.outputs.releases_created == 'true'))
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The AppImage takes libraries from this system and starts on none with an older glibc. So
+          # this names the oldest Ubuntu that players use, never the latest.
+          - { os: ubuntu-24.04, bundle: target/release/bundle/appimage/*.AppImage }
+          # One file for Apple Silicon and Intel.
+          - os: macos-latest
+            bundle: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            arguments: --target universal-apple-darwin
+          - { os: windows-latest, bundle: target/release/bundle/nsis/*-setup.exe }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Empty on a pull request, which checks out the pull request.
+          # Empty at night and on a pull request, which check out main and the pull request.
           ref: ${{ needs.release.outputs.tag }}
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
@@ -104,29 +140,55 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: crates/app/view/package.json
-      - name: Install the libraries that Tauri links on Linux
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libdbus-1-dev
+      - name: Install the libraries that Tauri links on Linux, and the tools of the check
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libdbus-1-dev xvfb openbox wmctrl imagemagick
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - run: pnpm --dir crates/app/view install --frozen-lockfile
       - run: pnpm --dir crates/app/view build
-      - run: cargo build --release --locked -p zobrist-cli
-      # Without a tag name and a token the action builds the AppImage and uploads nothing.
+      # Without a tag name and a token the action builds the app and uploads nothing.
       - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         with:
           projectPath: crates/app
           tauriScript: ${{ github.workspace }}/crates/app/view/node_modules/.bin/tauri
-      - name: Collect the two release files
+          args: ${{ matrix.arguments }}
+      - name: Collect the release file of the app
+        shell: bash
         run: |
           mkdir release-files
+          cp ${{ matrix.bundle }} release-files/
+      - name: Start the app from the release file
+        shell: bash
+        run: |
+          check=(python3 scripts/check-release.py crates/app/tauri.conf.json release-files/* started-app.png)
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" \
+              bash -c 'openbox & "$@"' check "${check[@]}"
+          else
+            "${check[@]}"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: started-app-${{ runner.os }}
+          path: started-app.png
+      - name: Add the terminal program for Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p zobrist-cli
           tar --create --gzip --file release-files/zobrist-x86_64-unknown-linux-gnu.tar.gz --directory target/release zobrist
-          cp target/release/bundle/appimage/*.AppImage release-files/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-files
+          name: release-files-${{ runner.os }}
           path: release-files/
           if-no-files-found: error
 
-  # Attaches the two files to the draft that release-plz created and publishes it. A skipped
-  # release job skips this job, so it never runs on a pull request.
+  # Attaches the files to the draft that release-plz created and publishes it. A skipped
+  # release job skips this job, so it never runs at night or on a pull request.
   publish:
     needs: [release, build]
     if: needs.release.outputs.releases_created == 'true'
@@ -137,7 +199,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-files
+          pattern: release-files-*
+          merge-multiple: true
           path: release-files
       - name: Attach the files and publish the release
         env:

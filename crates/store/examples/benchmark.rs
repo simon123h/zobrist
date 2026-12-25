@@ -87,7 +87,7 @@ impl Measurements {
             return Err("Header page mismatch".into());
         }
         let player = GameQuery {
-            player: Some("Karpov".into()),
+            players: vec!["Karpov".into()],
             ..GameQuery::default()
         };
         let date = GameQuery {

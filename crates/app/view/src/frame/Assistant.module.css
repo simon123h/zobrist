@@ -1,111 +1,245 @@
-.feedback {
-  display: grid;
-  gap: var(--list-gap-above);
-  max-width: var(--user-content-width);
-  margin-top: var(--settings-gap);
+/* The player moves the window by its title and resizes it by its upper left corner. It stays
+   inside the frame and below the row of menus that a board or a page has. */
+.assistant {
+  --widest: calc(100vw - 2 * var(--files-toolbar-gap));
+  --highest: calc(
+    100vh -
+    2 *
+    var(--top-bar-height) -
+    2 *
+    var(--files-toolbar-gap)
+  );
+  --width: min(max(var(--wide, 320px), 280px), var(--widest));
+  --height: min(max(var(--high, 400px), 280px), var(--highest));
+  position: fixed;
+  right: clamp(
+    var(--files-toolbar-gap),
+    var(--from-right, 0px),
+    calc(var(--widest) + var(--files-toolbar-gap) - var(--width))
+  );
+  bottom: clamp(
+    var(--files-toolbar-gap),
+    var(--from-bottom, 0px),
+    calc(var(--highest) + var(--files-toolbar-gap) - var(--height))
+  );
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: var(--width);
+  max-width: var(--widest);
+  height: var(--height);
+  max-height: var(--highest);
+  overflow: hidden;
+  border: 1px solid var(--button-line-color);
+  border-radius: 12px;
+  background: var(--background-color);
+  box-shadow: var(--popover-shadow);
   overflow-wrap: anywhere;
 }
 
-.feedback h2 {
-  margin: 0;
-  font-size: var(--collection-heading-size);
-  font-weight: var(--top-bar-name-weight);
+.assistant[hidden] {
+  display: none;
 }
 
-.note {
-  margin: 0;
+.assistant:focus {
+  outline: none;
+}
+
+.corner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 18px;
+  height: 18px;
+  padding: 3px;
+  border: 0;
+  border-radius: 12px 0 6px;
+  background: none;
   color: var(--analysis-muted);
+  cursor: nwse-resize;
+  touch-action: none;
 }
 
-.field {
-  display: grid;
-  gap: var(--files-toolbar-gap);
-}
-
-.field label {
-  font-weight: var(--top-bar-name-weight);
-}
-
-.field textarea {
+.corner svg {
   display: block;
   width: 100%;
-  min-height: 11em;
-  padding: var(--user-row-padding);
-  border: 1px solid var(--field-line-color);
-  border-radius: var(--field-corner-radius);
-  background-color: var(--top-bar-background-color);
+  height: 100%;
+}
+
+.corner:hover {
   color: inherit;
-  font: inherit;
-  resize: vertical;
 }
 
-.field textarea:read-only {
-  background-color: var(--background-color);
-}
-
-.field textarea::placeholder {
-  color: var(--analysis-muted);
-}
-
-.details {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  column-gap: var(--files-toolbar-gap);
-}
-
-.details input {
-  width: var(--icon-button-icon-size);
-  height: var(--icon-button-icon-size);
-  margin: 0;
-  accent-color: var(--analysis-accent);
-}
-
-.details .note {
-  grid-column: 2;
-}
-
-.feedback h2 + .note {
-  margin-top: calc(var(--user-row-gap) * -1);
-}
-
-.actions {
+.head {
   display: flex;
-  flex-wrap: wrap;
+  flex: none;
   align-items: center;
-  gap: var(--files-toolbar-gap) var(--button-row-gap);
+  gap: var(--files-toolbar-gap);
+  padding: var(--user-row-padding);
+  border-bottom: 1px solid var(--list-line-color);
+  cursor: move;
+  touch-action: none;
+  user-select: none;
 }
 
-.actions button:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.recordedSteps summary {
-  width: fit-content;
+.head button {
   cursor: pointer;
 }
 
-.recordedSteps ol {
-  margin: var(--files-toolbar-gap) 0 0;
+.head > svg {
+  flex: none;
+  width: var(--entry-icon-size);
+  height: var(--entry-icon-size);
+  stroke-width: var(--entry-icon-stroke);
+  color: var(--analysis-accent);
+}
+
+.head h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--text-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.conversation,
+.keys {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--list-gap-above);
+}
+
+.conversation ol {
+  display: grid;
+  gap: var(--list-gap-above);
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.copied,
+.exchange {
+  display: grid;
+  gap: var(--user-caption-gap);
+}
+
+.exchange p,
+.note,
 .refusal {
   margin: 0;
 }
 
-.copied {
-  color: var(--analysis-accent);
+.exchange .question {
+  justify-self: end;
+  max-width: 85%;
+  margin-bottom: var(--files-toolbar-gap);
+  padding: var(--user-row-padding);
+  border-radius: var(--entry-corner-radius);
+  background: var(--analysis-tint);
+  white-space: pre-wrap;
+}
+
+.answer {
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.model,
+.note {
+  color: var(--analysis-muted);
 }
 
 .refusal {
   color: var(--refusal-color);
 }
 
-.feedback :is(textarea, input, button, summary):focus-visible {
+.assistant > .refusal {
+  flex: none;
+  padding: var(--files-toolbar-gap) var(--list-gap-above) 0;
+}
+
+.provider {
+  display: grid;
+  justify-items: start;
+  gap: var(--files-toolbar-gap);
+  margin-top: var(--list-gap-above);
+  padding-top: var(--list-gap-above);
+  border-top: 1px solid var(--list-line-color);
+}
+
+.provider h3 {
+  margin: 0;
+  font-size: var(--text-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.provider form {
+  display: grid;
+  gap: var(--files-toolbar-gap);
+  width: 100%;
+}
+
+.key,
+.send {
+  display: flex;
+  gap: var(--files-toolbar-gap);
+}
+
+.key input,
+.send select,
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--top-bar-background-color);
+  color: inherit;
+  font: inherit;
+}
+
+.key input,
+.send select {
+  height: var(--button-height);
+  padding: var(--field-padding);
+}
+
+.composer {
+  display: grid;
+  flex: none;
+  gap: var(--files-toolbar-gap);
+  padding: var(--list-gap-above);
+  border-top: 1px solid var(--list-line-color);
+}
+
+.board {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--files-toolbar-gap);
+}
+
+.board p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer textarea {
+  width: 100%;
+  height: 5em;
+  padding: var(--user-row-padding);
+  resize: none;
+}
+
+.composer textarea::placeholder {
+  color: var(--analysis-muted);
+}
+
+.assistant button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.assistant :is(input, select, textarea, button):focus-visible {
   outline: 2px solid var(--analysis-accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }

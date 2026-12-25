@@ -275,7 +275,7 @@ test.each(["Test", "Install", "Settings", "SaveSettings"] as const)(
 );
 
 test.each([
-  { type: "LookupTablebase", game: 4, revision: 2 },
+  { type: "LookupTablebase", game: 4, revision: 2, online: true },
   {
     type: "RepertoireMoves",
     game: 4,

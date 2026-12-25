@@ -80,17 +80,27 @@ export function ask<Asked extends Request>(
   if (request.type === "PrepareToClose") return answer;
   // A read-only lookup can outlive a save or the board that requested it.
   if (
+    request.type === "Assistant" ||
     request.type === "LookupCloud" ||
     request.type === "CheckEngineUpdates" ||
     request.type === "LookupTablebase" ||
     request.type === "LookupExplorer" ||
     request.type === "LichessStudyAccount" ||
     request.type === "ListLichessStudies" ||
+    request.type === "ListLibraryStudies" ||
     request.type === "ListBroadcasts" ||
     request.type === "ListBroadcastRounds" ||
     request.type === "LoadBroadcastRound" ||
     request.type === "PreviewDatabaseGame" ||
+    request.type === "PreviewPgnGame" ||
     request.type === "ReadDatabaseGames" ||
+    request.type === "ListExercisePlayers" ||
+    request.type === "ListExercises" ||
+    request.type === "AnswerExercise" ||
+    request.type === "ListPuzzles" ||
+    request.type === "TrainRepertoire" ||
+    request.type === "GuessMove" ||
+    request.type === "EngineStrengths" ||
     request.type === "CheckDatabaseLine" ||
     request.type === "RepertoireMoves" ||
     request.type === "SearchDatabasePosition" ||
@@ -104,6 +114,7 @@ export function ask<Asked extends Request>(
     request.type === "AnalyseDatabaseGames" ||
     request.type === "ComposeDatabase" ||
     request.type === "ImportDatabase" ||
+    request.type === "ImportPgnText" ||
     request.type === "ImportLichessStudy" ||
     request.type === "ImportChessBase" ||
     (request.type === "EngineInventory" &&
@@ -138,12 +149,17 @@ export function ask<Asked extends Request>(
         request.type === "OpenPgnText" ||
         request.type === "OpenGame" ||
         request.type === "OpenDatabaseGame" ||
+        request.type === "OpenPackagePuzzle" ||
         request.type === "OpenExplorerGame" ||
         request.type === "OpenBroadcastGame" ||
         request.type === "AcceptCloudGame" ||
         request.type === "DeletePgnGame" ||
         request.type === "CheckpointBoards"
-      : request.type !== "GamePgn" && request.type !== "Analysis";
+      : request.type !== "GamePgn" &&
+        request.type !== "Analysis" &&
+        request.type !== "LiveAnalysis" &&
+        // The engine thinks for a while, and a save or a close must not wait for its move.
+        !(request.type === "EngineGame" && request.action.type === "Reply");
   const handled: Promise<void> = Promise.allSettled([answer])
     // A sender handles its answer in the same turn of the event loop in which it came.
     .then(() => new Promise<void>((nextTurn) => setTimeout(nextTurn)))

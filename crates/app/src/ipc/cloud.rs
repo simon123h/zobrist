@@ -23,6 +23,7 @@ use zobrist_core::pgn::{self, Entry};
 
 use super::database_games::Continuation;
 use super::explorer::{ExplorerCounts, ExplorerMove};
+use super::workos::ZobristAccount;
 use super::{GamePicture, GameSource, Games, OpenGame, Response, SharedGames};
 
 /// How long a prepared game waits for the view to accept it, counted from the request.
@@ -42,7 +43,14 @@ const REFUSAL_LIMIT: u64 = 1024;
 const GAME_MISSING: &[u8] = b"Game not found.";
 const NULL_MOVE: &str = "--";
 
-/// Where Zobrist Cloud is and the preview code that opens it. Neither is shown or stored.
+mod copies;
+pub use copies::{
+    CloudCopy, CloudCopyDownload, CloudCopyRequest, CloudCopyStage, CloudFile, CloudOffer,
+    CloudOffers,
+};
+
+/// Where Zobrist Cloud is and the code or session token that opens it. Neither is shown.
+#[derive(Clone)]
 pub struct CloudAccess {
     origin: Url,
     code: String,
@@ -55,6 +63,53 @@ impl fmt::Debug for CloudAccess {
             .debug_struct("CloudAccess")
             .finish_non_exhaustive()
     }
+}
+
+/// An origin that may see a secret: `https`, or `http` on a literal loopback address, with no
+/// user, path, query or fragment.
+pub(super) fn secure_origin(origin: &str) -> Option<Url> {
+    let origin = Url::parse(origin).ok()?;
+    let loopback = match origin.host()? {
+        Host::Ipv4(address) => address.is_loopback(),
+        Host::Ipv6(address) => address.is_loopback(),
+        // Dots alone name no server.
+        Host::Domain(name) if name.bytes().all(|byte| byte == b'.') => return None,
+        Host::Domain(_) => false,
+    };
+    let secure = match origin.scheme() {
+        "https" => true,
+        "http" => loopback,
+        _ => false,
+    };
+    let bare = origin.username().is_empty()
+        && origin.password().is_none()
+        && origin.path() == "/"
+        && origin.query().is_none()
+        && origin.fragment().is_none();
+    (secure && bare).then_some(origin)
+}
+
+pub(super) fn is_code(code: &[u8]) -> bool {
+    (32..=512).contains(&code.len()) && code.iter().all(u8::is_ascii_graphic)
+}
+
+pub(super) fn agent(origin: &Url) -> ureq::Agent {
+    let mut settings = ureq::Agent::config_builder()
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(CONNECT_WAIT))
+        .timeout_global(Some(CONNECT_WAIT));
+    // A proxy from the environment would see the code on a plain loopback request.
+    if origin.scheme() == "http" {
+        settings = settings.proxy(None);
+    }
+    settings.build().new_agent()
 }
 
 impl CloudAccess {
@@ -73,45 +128,20 @@ impl CloudAccess {
             .ok()?;
         let line = read.strip_suffix(b"\n").unwrap_or(&read);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        let origin = Url::parse(origin).ok()?;
-        let loopback = match origin.host()? {
-            Host::Ipv4(address) => address.is_loopback(),
-            Host::Ipv6(address) => address.is_loopback(),
-            Host::Domain(_) => false,
-        };
-        let secure = match origin.scheme() {
-            "https" => true,
-            "http" => loopback,
-            _ => false,
-        };
-        let bare = origin.username().is_empty()
-            && origin.password().is_none()
-            && origin.path() == "/"
-            && origin.query().is_none()
-            && origin.fragment().is_none();
-        let coded = (32..=512).contains(&line.len()) && line.iter().all(u8::is_ascii_graphic);
-        if !(secure && bare && coded) {
+        let origin = secure_origin(origin)?;
+        if !is_code(line) {
             return None;
         }
-        // A proxy from the environment would see the code on a plain loopback request.
-        let agent = ureq::Agent::config_builder()
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .proxy(None)
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .timeout_connect(Some(CONNECT_WAIT))
-            .build()
-            .new_agent();
-        Some(Self {
+        let code = String::from_utf8(line.to_vec()).ok()?;
+        Some(Self::new(origin.clone(), code, agent(&origin)))
+    }
+
+    pub(super) fn new(origin: Url, code: String, agent: ureq::Agent) -> Self {
+        Self {
             origin,
-            code: String::from_utf8(line.to_vec()).ok()?,
+            code,
             agent,
-        })
+        }
     }
 
     fn address(&self, segments: &[&str]) -> Url {
@@ -232,8 +262,14 @@ pub struct CloudGameTarget {
 /// Why Zobrist Cloud gave no answer. The view chooses the words, so no detail leaves Rust.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 pub enum CloudRefusal {
-    /// No valid origin and preview code were given at startup.
+    /// This copy of the app has neither preview access nor a way to sign in.
     Unavailable,
+    /// The player can sign in first.
+    SignedOut,
+    /// An administrator has not approved the account yet.
+    Waiting,
+    /// An administrator has blocked the account.
+    Blocked,
     /// The request did not reach Zobrist Cloud or timed out.
     Offline,
     /// The code was refused or no session is open. Connect again.
@@ -352,14 +388,29 @@ pub enum CloudOpenAnswer {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Account {
     id: String,
+    #[serde(default)]
+    state: Standing,
+    /// The end of the session in seconds since 1970, from a server that moves it with each visit.
+    expires_at: Option<u64>,
     collections: Vec<CloudCollection>,
+}
+
+/// Whether the account may read collections at all.
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Standing {
+    #[default]
+    Active,
+    Waiting,
+    Blocked,
 }
 
 impl Account {
     fn plain(&self) -> bool {
-        plain_id(&self.id)
+        plain_account(&self.id)
             && self
                 .collections
                 .iter()
@@ -372,6 +423,14 @@ fn plain_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// An account from a sign-in service names the service first, as in `workos:0123abcd`.
+fn plain_account(id: &str) -> bool {
+    match id.split_once(':') {
+        Some((service, id)) => plain_id(service) && plain_id(id),
+        None => plain_id(id),
+    }
 }
 
 #[derive(Deserialize)]
@@ -398,6 +457,8 @@ struct GameDetails {
 
 struct Session {
     account: String,
+    /// The secret it was opened with. Another one can belong to another account.
+    code: String,
     collections: Vec<CloudCollection>,
 }
 
@@ -447,13 +508,19 @@ impl Ticket {
     }
 }
 
+/// A connection on its way, shared by those who ask with the same secret.
+struct Connecting {
+    code: String,
+    answer: OnceLock<CloudConnection>,
+}
+
 /// Everything that changes, behind one short lock.
 #[derive(Default)]
 struct Desk {
     /// Raised when the session ends or changes account, so late answers can be told apart.
     epoch: u64,
     session: Option<Session>,
-    connecting: Weak<OnceLock<CloudConnection>>,
+    connecting: Weak<Connecting>,
     searches: BTreeMap<Scan, Weak<SharedScan>>,
     /// The newest ticket of each board, by the board's number.
     tickets: BTreeMap<usize, Ticket>,
@@ -493,20 +560,24 @@ impl Desk {
 
 /// The Zobrist Cloud session of this process and the requests in flight for it.
 pub struct CloudState {
-    access: Option<CloudAccess>,
+    preview: Option<CloudAccess>,
+    account: ZobristAccount,
     desk: Mutex<Desk>,
     /// One slow scan at a time keeps a burst of position changes from piling up on the server.
     lane: Mutex<()>,
+    copies: copies::Copies,
 }
 
 impl CloudState {
     /// Starts without a session. Without access every request is refused and nothing is sent.
     #[must_use]
-    pub fn new(access: Option<CloudAccess>) -> Self {
+    pub fn new(preview: Option<CloudAccess>, account: ZobristAccount) -> Self {
         Self {
-            access,
+            preview,
+            account,
             desk: Mutex::default(),
             lane: Mutex::default(),
+            copies: copies::Copies::default(),
         }
     }
 
@@ -537,8 +608,47 @@ impl CloudState {
     }
 
     /// Ends the session that a 401 was sent under, with its tickets.
-    fn expire(&self, epoch: u64) -> CloudRefusal {
-        self.desk().expire(epoch)
+    fn expire(&self, access: &CloudAccess, epoch: u64) -> CloudRefusal {
+        self.desk().expire(epoch);
+        self.locked_out(access)
+    }
+
+    /// What a 401 means: a preview code can work again later, while a sign-in has ended.
+    fn locked_out(&self, access: &CloudAccess) -> CloudRefusal {
+        if self.preview.is_some() {
+            return CloudRefusal::Expired;
+        }
+        self.account.refused(&access.code);
+        CloudRefusal::SignedOut
+    }
+
+    /// The preview access of this run, or else the session of the player who is signed in now.
+    /// Collections that another sign-in listed are forgotten.
+    fn access(&self) -> Result<CloudAccess, CloudRefusal> {
+        let access = match &self.preview {
+            Some(access) => Ok(access.clone()),
+            None => self.account.cloud_access(),
+        };
+        let mut desk = self.desk();
+        let code = access.as_ref().ok().map(|access| &access.code);
+        if desk
+            .session
+            .as_ref()
+            .is_some_and(|session| Some(&session.code) != code)
+        {
+            let epoch = desk.epoch;
+            desk.expire(epoch);
+        }
+        access
+    }
+
+    /// Whether requests still go out with this access.
+    fn is_current(&self, access: &CloudAccess) -> bool {
+        self.preview.is_some()
+            || self
+                .account
+                .cloud_access()
+                .is_ok_and(|current| current.code == access.code)
     }
 
     /// Stops listing a collection that answered 404, until the next connection, and drops the
@@ -555,22 +665,28 @@ impl CloudState {
     }
 
     fn connect(&self) -> CloudConnection {
-        let Some(access) = &self.access else {
-            return CloudConnection::Refused {
-                refusal: CloudRefusal::Unavailable,
-            };
+        let access = match self.access() {
+            Ok(access) => access,
+            Err(refusal) => return CloudConnection::Refused { refusal },
         };
         let shared = {
             let mut desk = self.desk();
-            desk.connecting.upgrade().unwrap_or_else(|| {
-                let shared = Arc::default();
-                desk.connecting = Arc::downgrade(&shared);
-                shared
-            })
+            desk.connecting
+                .upgrade()
+                .filter(|connecting| connecting.code == access.code)
+                .unwrap_or_else(|| {
+                    let connecting = Arc::new(Connecting {
+                        code: access.code.clone(),
+                        answer: OnceLock::new(),
+                    });
+                    desk.connecting = Arc::downgrade(&connecting);
+                    connecting
+                })
         };
         shared
+            .answer
             .get_or_init(|| {
-                self.enter(access)
+                self.enter(&access)
                     .unwrap_or_else(|refusal| CloudConnection::Refused { refusal })
             })
             .clone()
@@ -579,23 +695,48 @@ impl CloudState {
     /// Asks for the account and replaces the session with what it lists.
     fn enter(&self, access: &CloudAccess) -> Result<CloudConnection, CloudRefusal> {
         let epoch = self.desk().epoch;
-        let reply = access.fetch(&access.address(&["api", "me"]), REPLY_WAIT, ACCOUNT_LIMIT);
+        let answer = access
+            .fetch(&access.address(&["api", "me"]), REPLY_WAIT, ACCOUNT_LIMIT)
+            .and_then(|reply| match reply {
+                (200, body) => serde_json::from_slice::<Account>(&body)
+                    .ok()
+                    .filter(Account::plain)
+                    .map(Some)
+                    .ok_or(CloudRefusal::Failed),
+                (401, _) => Ok(None),
+                _ => Err(CloudRefusal::Failed),
+            });
+        if let Ok(Some(account)) = &answer
+            && let Some(expires) = account.expires_at
+        {
+            self.account.ends(&access.code, expires);
+        }
         // Only connects that were already waiting share this answer. Later ones ask again, and
         // the desk stays locked until the session is settled, so they cannot overtake this one.
         let mut desk = self.desk();
+        // The account can change on the way. A newer sign-in has a connection of its own then.
+        if !self.is_current(access) {
+            return Err(CloudRefusal::Expired);
+        }
         desk.connecting = Weak::new();
-        let account = match reply? {
-            (200, body) => serde_json::from_slice::<Account>(&body)
-                .ok()
-                .filter(Account::plain)
-                .ok_or(CloudRefusal::Failed)?,
-            (401, _) => return Err(desk.expire(epoch)),
-            _ => return Err(CloudRefusal::Failed),
+        let Some(account) = answer? else {
+            desk.expire(epoch);
+            drop(desk);
+            return Err(self.locked_out(access));
         };
         // A 401 on another request ended the session while this answer was on its way, and
         // an answer older than that refusal must not open the session again.
         if desk.epoch != epoch {
             return Err(CloudRefusal::Expired);
+        }
+        let refusal = match account.state {
+            Standing::Active => None,
+            Standing::Waiting => Some(CloudRefusal::Waiting),
+            Standing::Blocked => Some(CloudRefusal::Blocked),
+        };
+        if let Some(refusal) = refusal {
+            desk.expire(epoch);
+            return Err(refusal);
         }
         let collections = account.collections.clone();
         if desk
@@ -608,6 +749,7 @@ impl CloudState {
         }
         desk.session = Some(Session {
             account: account.id,
+            code: access.code.clone(),
             collections: account.collections,
         });
         Ok(CloudConnection::Connected { collections })
@@ -623,7 +765,7 @@ impl CloudState {
         query: &CloudSearchQuery,
         games: &SharedGames,
     ) -> Result<CloudSearchAnswer, CloudRefusal> {
-        let access = self.access.as_ref().ok_or(CloudRefusal::Unavailable)?;
+        let access = self.access()?;
         let epoch = self.desk().granted(&query.collection, None)?;
         let board = BoardRevision {
             game: query.game,
@@ -660,13 +802,17 @@ impl CloudState {
                 // The wait may have been long. A search nobody needs any more is not sent,
                 // and the next waiter for the same scan takes over.
                 self.current(&scan, board, &position, games)?;
-                let result = self.scan(access, &scan);
+                let result = self.scan(&access, &scan);
                 // Only searches that were already waiting share this answer.
                 self.desk().searches.remove(&scan);
                 *slot = Some(result.clone());
                 result
             }
         };
+        // The refusal has ended the session, which says more than that the session moved on.
+        if matches!(result, Err(CloudRefusal::SignedOut)) {
+            return Err(CloudRefusal::SignedOut);
+        }
         self.current(&scan, board, &position, games)?;
         shown(&*result?, &position, query.page).ok_or(CloudRefusal::Failed)
     }
@@ -701,7 +847,7 @@ impl CloudState {
                 .map(Arc::new)
                 .ok_or(CloudRefusal::Failed),
             (400, _) if scan.page.get() > 1 => Err(CloudRefusal::PageMissing),
-            (401, _) => Err(self.expire(scan.epoch)),
+            (401, _) => Err(self.expire(access, scan.epoch)),
             (404, _) => Err(self.unlist(scan.epoch, &scan.collection)),
             _ => Err(CloudRefusal::Failed),
         }
@@ -725,7 +871,7 @@ impl CloudState {
         games: &SharedGames,
         now: Instant,
     ) -> Result<u64, CloudRefusal> {
-        let access = self.access.as_ref().ok_or(CloudRefusal::Unavailable)?;
+        let access = self.access()?;
         let epoch = self.desk().granted(&target.collection, None)?;
         let board = BoardRevision {
             game: target.game,
@@ -758,7 +904,7 @@ impl CloudState {
             );
             number
         };
-        let game = self.game(access, epoch, target)?;
+        let game = self.game(&access, epoch, target)?;
         let ply = usize::try_from(target.ply).map_err(|_| CloudRefusal::Mismatch)?;
         if !reaches(&game, ply, &position) {
             return Err(CloudRefusal::Mismatch);
@@ -799,7 +945,7 @@ impl CloudState {
         ]);
         match access.fetch(&address, REPLY_WAIT, GAME_LIMIT)? {
             (200, body) => first_game(&body).ok_or(CloudRefusal::Failed),
-            (401, _) => Err(self.expire(epoch)),
+            (401, _) => Err(self.expire(access, epoch)),
             (404, body)
                 if body
                     .windows(GAME_MISSING.len())

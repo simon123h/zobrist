@@ -1,0 +1,18 @@
+/* The training stands where the tiles were and scrolls by itself, like a page of the frame. */
+.mode {
+  container: page / inline-size;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  --page-content-gap: 14px;
+  --page-content-inset: 19px;
+}
+
+.missed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--files-toolbar-gap);
+  margin: var(--files-toolbar-gap) 0 0;
+  padding: 0;
+  list-style: none;
+}

@@ -4,13 +4,20 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+#[cfg(not(test))]
+use std::thread;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(test))]
+use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 use ts_rs::TS;
-use zobrist_engine::Identity;
+use zobrist_board::{Comfortable, EngineOption};
+use zobrist_engine::{Identity, Share};
 
+use super::assistant::without_path;
 use super::file_collection::{list_recovery, lock_collection, publish_collection, read_list};
-use super::{CatalogEngine, EngineVariant, engine_catalog};
+use super::{CatalogEngine, EngineVariant, engine_catalog, tablebase_files};
 
 /// A change to the ordered inventory, or a request to read it.
 #[derive(Deserialize, TS)]
@@ -81,18 +88,6 @@ pub struct EngineEntry {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, TS)]
-struct EngineOption {
-    name: String,
-    kind: String,
-    value: String,
-    initial: String,
-    min: Option<i32>,
-    max: Option<i32>,
-    choices: Vec<String>,
-    managed: Option<String>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "type")]
 enum EngineTest {
     Ready {
@@ -115,15 +110,139 @@ impl From<io::Result<Identity>> for EngineTest {
     }
 }
 
+/// What engines can use here, in processors and megabytes.
+pub(super) struct Computer {
+    processors: i32,
+    memory: i32,
+    pub(super) share: Share,
+}
+
+/// Measured once, because neither number changes while the app runs.
+pub(super) fn this_computer() -> &'static Computer {
+    static COMPUTER: OnceLock<Computer> = OnceLock::new();
+    COMPUTER.get_or_init(|| {
+        // The tests expect the same numbers on every computer.
+        #[cfg(test)]
+        return Computer {
+            processors: 4,
+            memory: 12 * 1024,
+            share: Share::of(4, 2, 16 * 1024),
+        };
+        #[cfg(not(test))]
+        measure()
+    })
+}
+
+#[cfg(not(test))]
+fn measure() -> Computer {
+    let memory = RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram());
+    // Four gigabytes stand in where the system does not say.
+    let memory = System::new_with_specifics(memory)
+        .map_or(4 * 1024, |system| system.total_memory() / (1024 * 1024));
+    let processors = thread::available_parallelism().map_or(1, usize::from);
+    let cores = System::physical_core_count().unwrap_or(processors);
+    Computer {
+        processors: processors.try_into().unwrap_or(i32::MAX),
+        // A quarter stays for the system and the other programs.
+        memory: (memory / 4 * 3).try_into().unwrap_or(i32::MAX),
+        share: Share::of(processors, cores, memory),
+    }
+}
+
+/// What the Assistant learns about the computer.
+#[derive(Serialize)]
+pub(super) struct ComputerSetup {
+    system: &'static str,
+    processors: i32,
+    memory_in_gigabytes: i32,
+}
+
+pub(super) fn computer_setup() -> ComputerSetup {
+    let computer = this_computer();
+    ComputerSetup {
+        system: std::env::consts::OS,
+        processors: computer.processors,
+        // A quarter was taken off for the other programs.
+        memory_in_gigabytes: (computer.memory / 3 * 4 + 512) / 1024,
+    }
+}
+
+/// The settings whose values the Assistant learns. An engine can name any other setting as it
+/// likes, and its value can be a password, a PIN or a folder.
+const SHOWN_SETTINGS: [&str; 10] = [
+    "Threads",
+    "Hash",
+    "Ponder",
+    "Contempt",
+    "Move Overhead",
+    "Skill Level",
+    "UCI_LimitStrength",
+    "UCI_Elo",
+    "UCI_ShowWDL",
+    "SyzygyProbeDepth",
+];
+
+/// What the Assistant learns about a registered engine.
+#[derive(Serialize)]
+pub(super) struct EngineSetup {
+    name: String,
+    is_default: bool,
+    /// Why the program cannot start. Absent when its files are in order.
+    problem: Option<String>,
+    changed_settings: BTreeMap<String, String>,
+}
+
+pub(super) fn setup(directory: &Path) -> io::Result<Vec<EngineSetup>> {
+    let mut settings = read_settings(directory)?;
+    Ok(read(directory)?
+        .into_iter()
+        .map(|entry| EngineSetup {
+            problem: executable(&entry.path)
+                .and_then(|_| engine_catalog::check_launch(directory, &entry.path))
+                .err()
+                .map(|error| without_path(&error.to_string())),
+            changed_settings: settings
+                .remove(&entry.path)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, value)| {
+                    let shown = SHOWN_SETTINGS
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(&name))
+                        && (value.parse::<i64>().is_ok() || value.parse::<bool>().is_ok());
+                    let value = if shown { value } else { "changed".to_owned() };
+                    (name, value)
+                })
+                .collect(),
+            name: entry.name,
+            is_default: entry.is_default,
+        })
+        .collect())
+}
+
 type Overrides = BTreeMap<String, String>;
 
-/// Read the default program and its overrides together only when starting an analysis.
-pub(super) fn default_program(directory: &Path) -> io::Result<(PathBuf, Overrides)> {
-    let path = read(directory)?
-        .into_iter()
-        .find(|entry| entry.is_default)
-        .map(|entry| entry.path)
-        .ok_or_else(|| io::Error::other("Open Engines to add or install a local UCI engine."))?;
+/// Whether an engine is there to start without a choice of the player.
+pub(super) fn has_default(directory: &Path) -> io::Result<bool> {
+    Ok(read(directory)?.iter().any(|entry| entry.is_default))
+}
+
+/// Read the chosen or default program and its overrides together only when starting an analysis.
+pub(super) fn program_to_start(
+    directory: &Path,
+    chosen: Option<&Path>,
+) -> io::Result<(PathBuf, Overrides)> {
+    let mut entries = read(directory)?;
+    let index = match chosen {
+        Some(path) => registered(&entries, path)?,
+        None => entries
+            .iter()
+            .position(|entry| entry.is_default)
+            .ok_or_else(|| {
+                io::Error::other("Open Engines to add or install a local UCI engine.")
+            })?,
+    };
+    let path = entries.swap_remove(index).path;
     engine_catalog::check_launch(directory, &path)?;
     let mut values = read_settings(directory)?.remove(&path).unwrap_or_default();
     if let Some(network) = engine_catalog::network(&path)
@@ -132,6 +251,14 @@ pub(super) fn default_program(directory: &Path) -> io::Result<(PathBuf, Override
             .any(|key| key.eq_ignore_ascii_case("WeightsFile"))
     {
         values.insert("WeightsFile".to_owned(), network);
+    }
+    // An engine without this option never hears of it.
+    if !values
+        .keys()
+        .any(|key| key.eq_ignore_ascii_case("SyzygyPath"))
+        && let Some(folders) = tablebase_files::engine_path(directory)
+    {
+        values.insert("SyzygyPath".to_owned(), folders);
     }
     Ok((path, values))
 }
@@ -197,7 +324,7 @@ impl EngineAction {
                     && registered_project(directory, &entries, project).is_some()
                 {
                     return Err(io::Error::other(
-                        "This project is already installed. Use its catalog entry to update it.",
+                        "This engine is already installed. Use its entry on Engines to update it.",
                     ));
                 }
                 entries.push(entry(path, directory)?);
@@ -240,7 +367,7 @@ fn copy_program(directory: &Path, path: &Path) -> io::Result<EngineEntry> {
     fs::create_dir_all(&folder)?;
     if folder.canonicalize()? != folder {
         return Err(io::Error::other(
-            "The local engine folder points outside the collection.",
+            "The folder for installed engines is a link to another place. Replace it with a normal folder.",
         ));
     }
     let copy = entry(folder.join(&source.name), directory)?;
@@ -365,30 +492,13 @@ fn settings(
     let values = requested
         .or_else(|| catalog.remove(path))
         .unwrap_or_default();
-    let mut overrides = Overrides::new();
-    let mut settings = Vec::new();
-    for option in options {
-        let value = values
-            .iter()
-            .find(|(name, _)| option.name.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value)
-            .filter(|value| option.accepts(value))
-            .unwrap_or(&option.initial)
-            .clone();
-        if value != option.initial {
-            overrides.insert(option.name.clone(), value.clone());
-        }
-        settings.push(EngineOption {
-            name: option.name,
-            kind: option.kind,
-            value,
-            initial: option.initial,
-            min: option.min,
-            max: option.max,
-            choices: option.choices,
-            managed: option.managed,
-        });
-    }
+    let computer = this_computer();
+    let comfortable = Comfortable {
+        threads: computer.processors,
+        hash: computer.memory,
+    };
+    let (settings, overrides) =
+        EngineOption::with_values(options, &values, Some(computer.share), comfortable);
     if saving {
         if overrides.is_empty() {
             catalog.remove(path);
@@ -409,6 +519,9 @@ pub(super) fn registered(entries: &[EngineEntry], path: &Path) -> io::Result<usi
 }
 
 fn executable(selected: &Path) -> io::Result<PathBuf> {
+    if cfg!(mobile) {
+        return Ok(selected.to_owned());
+    }
     let unavailable = || io::Error::new(ErrorKind::InvalidInput, "Engine file is unavailable.");
     if !selected.is_absolute() {
         return Err(unavailable());
@@ -464,6 +577,19 @@ fn entry(path: PathBuf, directory: &Path) -> io::Result<EngineEntry> {
     ))
 }
 
+/// The one engine of a phone. It is a part of the app, so its name stands in for a path.
+fn built_in() -> EngineEntry {
+    const NAME: &str = "Stockfish 19";
+    EngineEntry {
+        name: NAME.to_owned(),
+        path: NAME.into(),
+        installed: true,
+        is_default: true,
+        test: None,
+        settings: None,
+    }
+}
+
 // Keep the legacy array whenever it can represent both order and selection.
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
@@ -490,6 +616,9 @@ fn publish_inventory(directory: &Path, entries: &mut [EngineEntry]) -> io::Resul
 }
 
 fn read(directory: &Path) -> io::Result<Vec<EngineEntry>> {
+    if cfg!(mobile) {
+        return Ok(vec![built_in()]);
+    }
     read_list(
         &directory.join("engines.json"),
         "the engine list",
@@ -562,7 +691,7 @@ mod tests {
         let original = serde_json::to_vec_pretty(&[&program])?;
         fs::write(&inventory, &original)?;
         assert_eq!(
-            default_program(&directory)?,
+            program_to_start(&directory, None)?,
             (program.clone(), BTreeMap::new())
         );
 
@@ -572,7 +701,7 @@ mod tests {
             serde_json::to_vec(&json!({program.to_str().unwrap():{"Hash":"64"}}))?,
         )?;
         assert_eq!(
-            default_program(&directory)?,
+            program_to_start(&directory, None)?,
             (
                 program.clone(),
                 BTreeMap::from([("Hash".to_owned(), "64".to_owned())])
@@ -580,7 +709,7 @@ mod tests {
         );
         fs::write(&catalog, b"{")?;
         assert!(
-            default_program(&directory)
+            program_to_start(&directory, None)
                 .unwrap_err()
                 .to_string()
                 .contains("engine-settings.json")
@@ -592,6 +721,34 @@ mod tests {
     }
 
     #[test]
+    fn engines_get_the_tablebase_folder_unless_the_player_set_their_own() -> io::Result<()> {
+        let work = env::temp_dir().join(format!("zobrist-engine-tables-{}", process::id()));
+        let program = fixture(&work, "stockfish")?;
+        fs::write(work.join("engines.json"), serde_json::to_vec(&[&program])?)?;
+        let tables = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syzygy");
+        fs::write(
+            work.join("tablebase-folder.json"),
+            serde_json::to_vec(&tables)?,
+        )?;
+        assert_eq!(
+            program_to_start(&work, None)?.1,
+            BTreeMap::from([("SyzygyPath".to_owned(), tables.to_str().unwrap().to_owned())])
+        );
+        // An empty value is the player's choice to go without tables.
+        for own in ["/other/tables", ""] {
+            fs::write(
+                work.join("engine-settings.json"),
+                serde_json::to_vec(&json!({program.to_str().unwrap():{"syzygypath":own}}))?,
+            )?;
+            assert_eq!(
+                program_to_start(&work, None)?.1,
+                BTreeMap::from([("syzygypath".to_owned(), own.to_owned())])
+            );
+        }
+        fs::remove_dir_all(work)
+    }
+
+    #[test]
     fn choosing_the_default_preserves_legacy_order_and_falls_back_on_removal() -> io::Result<()> {
         let work = env::temp_dir().join(format!("zobrist-engine-default-{}", process::id()));
         let first = fixture(&work, "stockfish")?;
@@ -600,7 +757,7 @@ mod tests {
         let inventory = work.join("engines.json");
         let original = serde_json::to_vec_pretty(&[&first, &second, &third])?;
         fs::write(&inventory, &original)?;
-        assert_eq!(default_program(&work)?.0, first);
+        assert_eq!(program_to_start(&work, None)?.0, first);
         assert_eq!(fs::read(&inventory)?, original);
 
         for selected in [&second, &third, &first, &second] {
@@ -613,7 +770,7 @@ mod tests {
                 [&first, &second, &third]
             );
             assert_eq!(EngineAction::List.apply(&work)?, entries);
-            assert_eq!(&default_program(&work)?.0, selected);
+            assert_eq!(&program_to_start(&work, None)?.0, selected);
         }
         let saved = fs::read(&inventory)?;
         fs::create_dir(work.join("engines.tmp"))?;
@@ -625,17 +782,17 @@ mod tests {
             .is_err()
         );
         assert_eq!(fs::read(&inventory)?, saved);
-        assert_eq!(default_program(&work)?.0, second);
+        assert_eq!(program_to_start(&work, None)?.0, second);
         fs::remove_dir(work.join("engines.tmp"))?;
         EngineAction::Remove { path: first }.apply(&work)?;
-        assert_eq!(default_program(&work)?.0, second);
+        assert_eq!(program_to_start(&work, None)?.0, second);
         EngineAction::Remove {
             path: second.clone(),
         }
         .apply(&work)?;
-        assert_eq!(default_program(&work)?.0, third);
+        assert_eq!(program_to_start(&work, None)?.0, third);
         EngineAction::Register { path: second }.apply(&work)?;
-        assert_eq!(default_program(&work)?.0, third);
+        assert_eq!(program_to_start(&work, None)?.0, third);
         fs::remove_dir_all(work)
     }
 
@@ -693,7 +850,7 @@ mod tests {
             {"name":name, "path":original[0], "installed":false, "is_default":original[0] == second},
             {"name":name, "path":original[1], "installed":false, "is_default":original[1] == second}
         ]);
-        assert_eq!(default_program(&data)?.0, second);
+        assert_eq!(program_to_start(&data, None)?.0, second);
         assert_eq!(json!(EngineAction::List.apply(&data)?), expected);
         fs::remove_file(&second)?;
         assert_eq!(json!(EngineAction::List.apply(&data)?), expected);

@@ -2,15 +2,16 @@ import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { browser, expect } from "@wdio/globals";
-import { boardMenuEntry, clickSquare } from "./board";
+import { boardMenuEntry, chooseBoardTool, clickSquare } from "./board";
+import { boardAction } from "./tiles";
 
 const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
 );
 
-const board = () => browser.$("main cg-board");
-const tool = (name: string) =>
-  browser.$("main section[aria-label=Notation]").$(`aria/${name}`);
+const board = () => browser.$("main[data-game] cg-board");
+const move = (name: string) =>
+  browser.$("main section[aria-label=Notation] ol").$(`button=${name}`);
 
 async function playMoves(moves: string) {
   const writtenMoves = () =>
@@ -28,17 +29,27 @@ async function playMoves(moves: string) {
 }
 
 // A game without changes has nothing to save.
-const saveTools = ["Save", "Save as new game"];
-const allTools = [
-  "Undo",
-  "Redo",
+const saveTools = ["Save"];
+const variationTools = [
   "Promote variation",
   "Delete variation",
   "Delete the rest",
 ];
+const allTools = ["Undo", "Redo", ...variationTools];
 
 const seen = () =>
-  browser.execute(`
+  browser.execute(
+    `
+    const bar = document.querySelector("main:not([hidden]) > div:has(> output)");
+    const dim = [...bar.querySelectorAll("[aria-label]:disabled")];
+    const edit = [...bar.querySelectorAll("button")].find((button) => button.textContent === "Edit");
+    edit.click();
+    await new Promise((resolve) => setTimeout(resolve));
+    dim.push(...[...bar.querySelectorAll('[role="menuitem"]:disabled')].filter(
+      (entry) => arguments[0].includes(entry.getAttribute("aria-label")),
+    ));
+    edit.click();
+    document.activeElement.blur();
     const texts = document.createTreeWalker(document.querySelector("main section[aria-label=Notation] ol"), NodeFilter.SHOW_TEXT);
     const parts = [];
     while (texts.nextNode()) {
@@ -48,11 +59,11 @@ const seen = () =>
     }
     return {
       notation: parts.join(" ").replaceAll("( ", "(").replaceAll(" )", ")"),
-      dimTools: [...document.querySelectorAll("main section[aria-label=Notation] > div:first-child button:disabled")].map(
-        (button) => button.getAttribute("aria-label"),
-      ),
+      dimTools: dim.map((button) => button.getAttribute("aria-label")),
     };
-  `);
+  `,
+    variationTools,
+  );
 
 async function expectSoon(read: () => Promise<unknown>, expected: unknown) {
   const giveUpAt = Date.now() + 3000;
@@ -62,7 +73,7 @@ async function expectSoon(read: () => Promise<unknown>, expected: unknown) {
   expect(await read()).toEqual(expected);
 }
 
-describe("the tools above the notation", () => {
+describe("the tools of the notation", () => {
   before(async () => {
     // Before each command the service asks a second plugin which window has the focus, and
     // the app does not carry that plugin. A window that the test chose itself turns that off.
@@ -72,17 +83,25 @@ describe("the tools above the notation", () => {
     await expect(board()).toExist();
   });
 
-  it("shows seven dim tools above a new game", async () => {
+  it("shows Save, Undo and Redo dim in the bar above a new game, and none in the notation", async () => {
     expect(
       await browser
-        .$$("main section[aria-label=Notation] > div:first-child button")
-        .map((button) => button.getComputedLabel()),
-    ).toEqual([...saveTools, ...allTools]);
+        .$$(
+          "main:not([hidden]) > div:has(> output) > div:has(> [aria-label=Undo]) > button",
+        )
+        .map((button) => button.getAttribute("title")),
+    ).toEqual(["Save (Ctrl+S)", "Undo (Ctrl+Z)", "Redo (Ctrl+Y)"]);
+    for (const name of [...saveTools, ...allTools])
+      await expect(
+        browser.$(
+          `main section[aria-label=Notation] button[aria-label="${name}"]`,
+        ),
+      ).not.toExist();
     expect(await seen()).toEqual({
       notation: "",
       dimTools: [...saveTools, ...allTools],
     });
-    expect(await tool("Undo").isEnabled()).toBe(false);
+    expect(await boardAction("Undo").isEnabled()).toBe(false);
     await expect(await boardMenuEntry("Game", "Edit game data…")).toBeEnabled();
     await browser.keys("Escape");
   });
@@ -99,15 +118,17 @@ describe("the tools above the notation", () => {
       ],
     });
 
-    await tool("Undo").click();
+    await boardAction("Undo").click();
 
     await expectSoon(seen, {
       notation: "1. [e4]",
       dimTools: ["Promote variation", "Delete variation", "Delete the rest"],
     });
-    expect(await browser.$$("main cg-board piece.black.pawn").length).toBe(8);
+    expect(
+      await browser.$$("main[data-game] cg-board piece.black.pawn").length,
+    ).toBe(8);
 
-    await tool("Redo").click();
+    await boardAction("Redo").click();
 
     await expectSoon(seen, {
       notation: "1. e4 [e5]",
@@ -118,6 +139,21 @@ describe("the tools above the notation", () => {
         "Delete the rest",
       ],
     });
+  });
+
+  it("names the opening on the board and follows the moves", async () => {
+    const opening = () =>
+      browser.execute(`
+        const heading = document.querySelector("main section[aria-label=Notation] p:has(strong)");
+        return heading && heading.textContent;
+      `);
+    await expectSoon(opening, "C20 King's Pawn Game");
+    await browser.keys("ArrowLeft");
+    await expectSoon(opening, "B00 King's Pawn Game");
+    await browser.keys("Home");
+    await expectSoon(opening, null);
+    await browser.keys("End");
+    await expectSoon(opening, "C20 King's Pawn Game");
   });
 
   it("takes back with Ctrl+Z and brings back with Ctrl+Y and with Ctrl+Shift+Z", async () => {
@@ -134,7 +170,7 @@ describe("the tools above the notation", () => {
         "Delete the rest",
       ],
     });
-    expect(await browser.$$("main cg-board piece").length).toBe(32);
+    expect(await browser.$$("main[data-game] cg-board piece").length).toBe(32);
 
     await browser.keys(["Control", "y"]);
 
@@ -168,7 +204,7 @@ describe("the tools above the notation", () => {
       height: mainLine.readUInt32BE(20),
     }).toEqual({ width: 1280, height: 800 });
 
-    await tool("e4").click();
+    await move("e4").click();
     await expectSoon(seen, {
       notation: "1. [e4] e5 2. Nf3",
       dimTools: ["Redo", "Promote variation", "Delete variation"],
@@ -179,7 +215,7 @@ describe("the tools above the notation", () => {
       dimTools: ["Redo", "Delete the rest"],
     });
     await expect(
-      browser.$$("main cg-board piece.anim"),
+      browser.$$("main[data-game] cg-board piece.anim"),
     ).toBeElementsArrayOfSize(0);
     const picture = await browser.saveScreenshot(
       `${screenshots}/notation-tools.png`,
@@ -190,7 +226,7 @@ describe("the tools above the notation", () => {
       height: picture.readUInt32BE(20),
     }).toEqual({ width: 1280, height: 800 });
 
-    await tool("Promote variation").click();
+    await chooseBoardTool("Edit", "Promote variation");
 
     await expectSoon(seen, {
       notation: "1. e4 [c5] (1... e5 2. Nf3)",
@@ -204,13 +240,13 @@ describe("the tools above the notation", () => {
   });
 
   it("deletes the variation of the current move", async () => {
-    await tool("Undo").click();
+    await boardAction("Undo").click();
     await expectSoon(seen, {
       notation: "1. e4 e5 (1... [c5]) 2. Nf3",
       dimTools: ["Delete the rest"],
     });
 
-    await tool("Delete variation").click();
+    await chooseBoardTool("Edit", "Delete variation");
 
     await expectSoon(seen, {
       notation: "1. [e4] e5 2. Nf3",
@@ -219,7 +255,7 @@ describe("the tools above the notation", () => {
   });
 
   it("deletes every move after the current one", async () => {
-    await tool("Delete the rest").click();
+    await chooseBoardTool("Edit", "Delete the rest");
 
     await expectSoon(seen, {
       notation: "1. [e4]",
@@ -231,7 +267,7 @@ describe("the tools above the notation", () => {
       ],
     });
 
-    await tool("Undo").click();
+    await boardAction("Undo").click();
 
     await expectSoon(seen, {
       notation: "1. [e4] e5 2. Nf3",
@@ -254,27 +290,11 @@ describe("the tools above the notation", () => {
     });
   });
 
-  it("lays out the row of buttons", async () => {
-    const row = browser.$("main section[aria-label=Notation] > div");
-    // The full tile includes the 28-pixel column reserved for tile controls.
-    const notation = browser.$('main section[aria-label="Notation"]');
-    expect(await notation.getSize("width")).toBe(569);
-    expect(await row.getSize()).toEqual({ width: 541, height: 39 });
-    expect(await row.getLocation()).toEqual({ x: 705, y: 86 });
-    const left = async (name: string) => tool(name).getLocation("x");
-    expect({
-      undo: await left("Undo"),
-      redo: await left("Redo"),
-      promote: await left("Promote variation"),
-      deleteVariation: await left("Delete variation"),
-      deleteTheRest: await left("Delete the rest"),
-    }).toEqual({
-      // The two save buttons and the gap behind them stand before Undo.
-      undo: 705 + 8 + 2 * 28 + 2 + 8,
-      redo: 705 + 8 + 3 * 28 + 2 * 2 + 8,
-      promote: 705 + 8 + 4 * 28 + 2 * 2 + 2 * 8,
-      deleteVariation: 705 + 8 + 5 * 28 + 3 * 2 + 2 * 8,
-      deleteTheRest: 705 + 8 + 6 * 28 + 4 * 2 + 2 * 8,
-    });
+  it("leaves the whole tile to the notation", async () => {
+    const top = (selector: string) => browser.$(selector).getLocation("y");
+    expect(
+      (await top("main section[aria-label=Notation] ol")) -
+        (await top("main section[aria-label=Notation]")),
+    ).toBeLessThan(80);
   });
 });

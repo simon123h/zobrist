@@ -46,7 +46,7 @@ fn check(answer: &[u8], path: &Path) {
     };
     let lines = LineCount::try_from(5).expect("five lines");
     let started = Instant::now();
-    let mut engine = Engine::start_with_options(path, 0, position.clone(), lines, values)
+    let mut engine = Engine::start_with_options(path, 0, position.clone(), lines, values, None)
         .expect("the script starts");
     engine.set_search(1, position, lines);
     while let Ok(snapshot) = engine.snapshot() {

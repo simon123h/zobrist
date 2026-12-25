@@ -1,0 +1,17 @@
+/* Over the frame, because the frame fills the window. */
+.problem {
+  position: fixed;
+  z-index: 10;
+  bottom: 16px;
+  left: 50%;
+  translate: -50%;
+  box-sizing: border-box;
+  max-width: calc(100% - 32px);
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--refusal-color);
+  border: 1px solid var(--refusal-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--top-bar-background-color);
+  box-shadow: var(--popover-shadow);
+}

@@ -1,0 +1,22 @@
+/* The sizes for a finger, wherever `phone.ts` chooses the phone view. */
+@import "../phone/phone.css" (max-width: 760px),
+  (max-height: 500px) and (pointer: coarse);
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  :root {
+    --field-height: 40px;
+  }
+  /* Safari on the iPhone zooms into a field with smaller text. */
+  .desktop :is(input, select, textarea) {
+    font-size: 16px;
+  }
+}
+
+/* From here on the players share a row with the move controls, which must leave room for a name. */
+@media (min-width: 472px) and (max-width: 760px),
+  (min-width: 472px) and (max-height: 500px) and (pointer: coarse) {
+  :root {
+    --player-control-width: 40px;
+    --player-control-compact-width: 40px;
+  }
+}

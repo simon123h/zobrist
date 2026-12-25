@@ -5,4 +5,8 @@ import type { Side } from "./Side";
 /**
  * A single board in the displayed round.
  */
-export type BroadcastGame = { white: string, black: string, whiteElo: string, blackElo: string, whiteClock: string, blackClock: string, fen: string, turn: Side, lastMove: MoveSquares | null, result: string, opening: string, eco: string, repertoire: string | null, };
+export type BroadcastGame = { white: string, black: string, whiteElo: string, blackElo: string, whiteClock: string, blackClock: string, fen: string, turn: Side, lastMove: MoveSquares | null, result: string, opening: string, eco: string, repertoire: string | null, 
+/**
+ * Whether Lichess marks a player as an engine, with the title BOT.
+ */
+engine: boolean, };

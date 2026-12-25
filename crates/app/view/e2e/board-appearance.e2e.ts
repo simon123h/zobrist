@@ -128,8 +128,11 @@ async function expectPieceSize(app: WebdriverIO.Browser, percent: number) {
   const size = `${percent}% ${percent}%`;
   await app.waitUntil(
     async () =>
-      (await app.$("main cg-board piece").getCSSProperty("background-size"))
-        .value === size,
+      (
+        await app
+          .$("main[data-game] cg-board piece")
+          .getCSSProperty("background-size")
+      ).value === size,
     { timeoutMsg: `Expected pieces scaled to ${percent}%` },
   );
 }
@@ -156,7 +159,7 @@ async function expectChessnutBoard(app: WebdriverIO.Browser) {
 }
 
 async function expectDefaultBoard(app: WebdriverIO.Browser) {
-  const board = app.$("main cg-board");
+  const board = app.$("main[data-game] cg-board");
   await expect(board).toBeDisplayed();
   await expectPiece(
     app,
@@ -466,8 +469,12 @@ describe("board appearance", () => {
       const controls = {
         "Board appearance": preview,
         Theme: page.$('section[aria-label="Theme"] fieldset'),
+        Sidebar: page.$('section[aria-label="Sidebar"] input'),
         "Keyboard shortcuts": shortcut,
         "Local library": page.$("summary=Import from a previous profile"),
+        "Endgame tablebases": page
+          .$('section[aria-label="Endgame tablebases"]')
+          .$("button=Choose folder…"),
         About: page.$('section[aria-label="About"] p'),
       };
       const expectOnly = async (shown: keyof typeof controls) => {
@@ -482,8 +489,10 @@ describe("board appearance", () => {
       await expectOnly("Board appearance");
       for (const name of [
         "Theme",
+        "Sidebar",
         "Keyboard shortcuts",
         "Local library",
+        "Endgame tablebases",
         "About",
         "Board appearance",
       ] as const) {
@@ -532,11 +541,15 @@ describe("board appearance", () => {
       nativeKey("tab");
       await expect(category("Theme")).toBeFocused();
       nativeKey("tab");
+      await expect(category("Sidebar")).toBeFocused();
+      nativeKey("tab");
       await expect(category("Keyboard shortcuts")).toBeFocused();
       nativeKey("enter");
       await expectOnly("Keyboard shortcuts");
       nativeKey("tab");
       await expect(category("Local library")).toBeFocused();
+      nativeKey("tab");
+      await expect(category("Endgame tablebases")).toBeFocused();
       nativeKey("tab");
       await expect(category("About")).toBeFocused();
       nativeKey("tab");
@@ -827,9 +840,18 @@ describe("board appearance", () => {
           await app
             .$$(`${form} fieldset`)
             .map((group) => group.getComputedLabel()),
-        ).toEqual(["Board colours", "Piece set", "Size and coordinates"]);
+        ).toEqual([
+          "Board colours",
+          "Piece set",
+          "Size and coordinates",
+          "Opening repertoire",
+          "Live analysis",
+          "Zobrist's own board",
+        ]);
+        const size = app.$(`${form} fieldset:nth-of-type(3)`);
+        await expect(size.$('input[type="range"]')).toBeDisplayed();
+        await expect(size.$('input[type="checkbox"]')).toBeDisplayed();
         const last = app.$(`${form} fieldset:last-of-type`);
-        await expect(last.$('input[type="range"]')).toBeDisplayed();
         await expect(last.$('input[type="checkbox"]')).toBeDisplayed();
       };
       await openBoard(app, 1);

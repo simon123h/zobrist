@@ -12,8 +12,10 @@ use ts_rs::TS;
 
 use super::database_collection::{library, paths};
 use super::file_collection::{
-    lock_collection, parse_collection, picker_path, publish_collection, read_list, refresh_backup,
+    file_dialog, lock_collection, parse_collection, pick_folder, picker_path, publish_collection,
+    read_list, refresh_backup,
 };
+use super::welcome::expect_new_player;
 use super::{AccountConnection, CollectionEntry, Response};
 
 const NIGHTLY: &str = "io.github.echo8134.zobrist.nightly";
@@ -50,6 +52,8 @@ pub enum LibraryAction {
     Default,
     /// Open the library or one of its subfolders.
     Open(Option<LibraryFolder>),
+    /// Open the folder with the app's own data.
+    OpenData,
     /// Look for previous installations on request.
     PreviousProfiles,
     /// Add missing database and PGN registrations.
@@ -84,6 +88,8 @@ pub enum LibraryResult {
         custom: bool,
         /// The chosen folder could not be used.
         warning: Option<String>,
+        /// Where the app keeps its own data, even when the library is unavailable.
+        data: PathBuf,
     },
     /// Candidate sources, excluding the current profile.
     Sources {
@@ -118,6 +124,10 @@ fn configured(directory: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 fn documents(directory: &Path) -> Option<PathBuf> {
+    // No other app can reach the folder of an app on a phone, and it needs no permission.
+    if cfg!(mobile) {
+        return Some(directory.to_owned());
+    }
     // A test build must never create a folder in the player's Documents.
     if directory.file_name()? != NIGHTLY || cfg!(feature = "webdriver") {
         return None;
@@ -173,17 +183,17 @@ pub(super) fn conversion_folder(window: &Window, directory: &Path) -> io::Result
         Some(LibraryRoot::Ready(folder)) => Ok(Some(databases_folder(folder))),
         // The system dialog cannot open in a missing folder, so the player decides beforehand.
         Some(LibraryRoot::Missing(folder)) => {
-            let create = window
+            let question = window
                 .dialog()
                 .message(format!("Create {} for your databases?", folder.display()))
                 .title("Convert to database")
-                .parent(window)
                 .buttons(MessageDialogButtons::OkCancelCustom(
                     "Create folder".to_owned(),
                     "Choose another folder".to_owned(),
-                ))
-                .blocking_show();
-            if create {
+                ));
+            #[cfg(desktop)]
+            let question = question.parent(window);
+            if question.blocking_show() {
                 ensure_folder(folder).map(databases_folder).map(Some)
             } else {
                 Ok(folder.parent().map(Path::to_owned))
@@ -216,6 +226,7 @@ fn location(directory: &Path) -> LibraryResult {
         folder,
         custom,
         warning,
+        data: directory.to_owned(),
     }
 }
 
@@ -264,13 +275,13 @@ impl LibraryAction {
         let result = match self {
             Self::Location => location(directory),
             Self::Choose => {
-                let mut dialog = window.dialog().file().set_parent(window);
+                let mut dialog = file_dialog(window);
                 if let Ok(Some(folder)) = configured(directory)
                     && folder.is_dir()
                 {
                     dialog = dialog.set_directory(folder);
                 }
-                if let Some(folder) = picker_path(dialog.blocking_pick_folder())? {
+                if let Some(folder) = picker_path(pick_folder(dialog))? {
                     choose(directory, Some(&folder))?;
                 }
                 location(directory)
@@ -282,6 +293,11 @@ impl LibraryAction {
             Self::Open(folder) => {
                 let path = destination(directory, folder)?;
                 open::that_detached(path).map_err(|_| io::Error::other(UNAVAILABLE))?;
+                location(directory)
+            }
+            Self::OpenData => {
+                open::that_detached(directory)
+                    .map_err(|_| io::Error::other("Could not open the file manager."))?;
                 location(directory)
             }
             Self::PreviousProfiles => LibraryResult::Sources {
@@ -348,6 +364,7 @@ pub(super) fn plain(path: &Path, directory: bool) -> io::Result<bool> {
 
 /// Open the per-user desktop profile and hold its OS lock until the file drops.
 /// A running owner keeps exclusive access, including during an import.
+/// A folder that is not there yet belongs to a new player.
 pub fn lock_profile(directory: &Path) -> io::Result<Option<File>> {
     let path = directory.join("app.lock");
     // A personal profile may already be on a relocated volume. Previews and
@@ -362,6 +379,7 @@ pub fn lock_profile(directory: &Path) -> io::Result<Option<File>> {
         use std::os::unix::fs::DirBuilderExt as _;
         builder.mode(0o700);
     }
+    let new = !directory.try_exists()?;
     builder.recursive(true).create(directory)?;
     let lock = File::options()
         .write(true)
@@ -369,7 +387,12 @@ pub fn lock_profile(directory: &Path) -> io::Result<Option<File>> {
         .truncate(false)
         .open(path)?;
     match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
+        Ok(()) => {
+            if new {
+                expect_new_player(directory)?;
+            }
+            Ok(Some(lock))
+        }
         Err(fs::TryLockError::WouldBlock) => Ok(None),
         Err(fs::TryLockError::Error(error)) => Err(error),
     }
@@ -382,8 +405,9 @@ fn source_profile(directory: &Path, identifier: &str) -> io::Result<(PathBuf, Fi
             "Choose a previous profile from this installation.",
         ));
     }
-    let lock = lock_profile(&source)?
-        .ok_or_else(|| io::Error::other("Close the previous build before importing."))?;
+    let lock = lock_profile(&source)?.ok_or_else(|| {
+        io::Error::other("Another Zobrist is using that profile. Close it before importing.")
+    })?;
     Ok((source, lock))
 }
 
@@ -396,7 +420,7 @@ fn files(directory: &Path) -> io::Result<Vec<CollectionEntry>> {
     }
     read_list(
         &path,
-        "the file collection",
+        "the list of files",
         "Recover the list before importing.",
         parse_collection,
     )
@@ -476,7 +500,7 @@ fn merge(source: &Path, directory: &Path) -> io::Result<LibraryResult> {
             publish_collection(&directory.join("databases.json"), &registered)?;
         }
         if added_cards > 0 {
-            publish_collection(&directory.join("library.json"), &cards)?;
+            library::publish(directory, &cards)?;
         }
         if entries.len() != file_count {
             let paths: Vec<_> = entries
@@ -496,7 +520,7 @@ fn merge(source: &Path, directory: &Path) -> io::Result<LibraryResult> {
     let added = registered.len() + entries.len() - before;
     Ok(LibraryResult::Message {
         text: format!(
-            "References added · {added}. Collection cards added · {added_cards}. Conflicts kept in this profile · {conflicts}. Reopen Files to see changes."
+            "References added · {added}. Database cards added · {added_cards}. Conflicts kept in this profile · {conflicts}. Reopen Files to see changes."
         ),
     })
 }
@@ -544,6 +568,28 @@ mod tests {
         assert_eq!(configured(&directory)?, Some(visible));
         choose(&directory, None)?;
         assert_eq!(configured(&directory)?, None);
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn the_data_folder_stays_known_while_the_library_is_unavailable() -> io::Result<()> {
+        let root = fixture("data-folder")?;
+        let directory = root.join(NIGHTLY);
+        let visible = root.join("My games");
+        fs::create_dir(&visible)?;
+        choose(&directory, Some(&visible))?;
+        fs::remove_dir(&visible)?;
+        assert_eq!(
+            json!(location(&directory)),
+            json!({
+                "type": "Location",
+                "profile": "io.github.echo8134.zobrist.nightly",
+                "folder": visible,
+                "custom": true,
+                "warning": "Library folder unavailable. Reconnect it or choose a folder in Settings.",
+                "data": root.join("io.github.echo8134.zobrist.nightly"),
+            })
+        );
         fs::remove_dir_all(root)
     }
 
@@ -607,6 +653,7 @@ mod tests {
             .map(|number| root.join(format!("{number}.zobrist")))
             .collect();
         let card = |title| json!({"title":title,"favorite":true,"role":"General","searches":[]});
+        let listed = |title| json!({"title":title,"favorite":true,"uses":[],"searches":[]});
         publish_collection(
             &source.join("databases.json"),
             &json!([paths[23], paths[24], paths[25]]),
@@ -640,16 +687,16 @@ mod tests {
         fs::remove_dir(directory.join("library.tmp"))?;
         assert_eq!(
             json!(merge(&source, &directory)?),
-            json!({"type":"Message","text":"References added · 2. Collection cards added · 1. Conflicts kept in this profile · 1. Reopen Files to see changes."})
+            json!({"type":"Message","text":"References added · 2. Database cards added · 1. Conflicts kept in this profile · 1. Reopen Files to see changes."})
         );
         assert_eq!(
             json!(merge(&source, &directory)?),
-            json!({"type":"Message","text":"References added · 0. Collection cards added · 0. Conflicts kept in this profile · 1. Reopen Files to see changes."})
+            json!({"type":"Message","text":"References added · 0. Database cards added · 0. Conflicts kept in this profile · 1. Reopen Files to see changes."})
         );
         assert_eq!(databases(&directory)?.len(), 26);
         assert_eq!(
             json!(library::read(&directory)?),
-            json!({ (paths[23].to_string_lossy()):card("Keep"), (paths[24].to_string_lossy()):card("Missing disk") })
+            json!({ (paths[23].to_string_lossy()):listed("Keep"), (paths[24].to_string_lossy()):listed("Missing disk") })
         );
         assert_eq!(
             fs::read(directory.join("files.last-good.json"))?,

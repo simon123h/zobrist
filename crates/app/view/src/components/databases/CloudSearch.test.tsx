@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { App, DatabaseControls, Game } from "../../component";
 import type { GameLine } from "../../controls/GameRows";
 import type { MenuEntries } from "../../controls/Menu";
+import type { DesktopRequest } from "../../generated/DesktopRequest";
 
 const ask = vi.hoisted(() => vi.fn());
 const toolbar = vi.hoisted(() =>
@@ -204,6 +205,9 @@ test("refusals have fixed messages and cloud keys stay apart from other sources"
   const search = await import("./positionSearch");
   expect(search.cloudMessages).toEqual({
     Unavailable: "Zobrist Cloud is not set up on this device.",
+    SignedOut: "Sign in to Zobrist to use the Cloud databases.",
+    Waiting: "Your Zobrist account is waiting for approval.",
+    Blocked: "Your Zobrist account is blocked.",
     Offline:
       "Zobrist Cloud could not be reached. Check your connection and try again.",
     Expired: "The Zobrist Cloud session has expired. Reconnect to continue.",
@@ -222,48 +226,68 @@ test("refusals have fixed messages and cloud keys stay apart from other sources"
   expect(ask).not.toHaveBeenCalled();
 });
 
+type Answers = (type: DesktopRequest["type"]) => boolean;
+const everything: Answers = () => true;
+/** The web app answers for the Cloud, and for no database on a device or at Lichess. */
+const cloudOnly: Answers = (type) => type.includes("Cloud");
+
 /** Draws the database tools of one board and returns its Cloud button. */
 async function drawTools(
   controls: Pick<DatabaseControls, "addReference" | "references">,
   board: object = {},
+  answered: Answers = everything,
 ) {
-  const { BoardIdentity } = await import("../../component");
+  const { Answered, BoardIdentity } = await import("../../component");
   const { DatabaseTools } = await import("./DatabasePane");
   renderToStaticMarkup(
-    <BoardIdentity value={board}>
-      <DatabaseTools
-        comparisonTarget={undefined}
-        showComparison={undefined}
-        closeComparison={undefined}
-        {...controls}
-      />
-    </BoardIdentity>,
+    <Answered value={answered}>
+      <BoardIdentity value={board}>
+        <DatabaseTools
+          comparisonTarget={undefined}
+          showComparison={undefined}
+          closeComparison={undefined}
+          {...controls}
+        />
+      </BoardIdentity>
+    </Answered>,
   );
   const button = cloudButton.mock.lastCall?.[0];
   if (!button) throw new Error("Cloud button");
   return button;
 }
 
-async function drawPane(face: object, board: object = {}) {
-  const { BoardIdentity, FaceIdentity } = await import("../../component");
+async function drawPane(
+  face: object,
+  board: object = {},
+  answered: Answers = everything,
+) {
+  const { Answered, BoardIdentity, FaceIdentity } = await import(
+    "../../component"
+  );
   const { DatabasePane } = await import("./DatabasePane");
   return renderToStaticMarkup(
-    <BoardIdentity value={board}>
-      <FaceIdentity value={face}>
-        <DatabasePane
-          game={{ id: 1, picture: { revision: 4 } } as Game}
-          app={{} as App}
-        />
-      </FaceIdentity>
-    </BoardIdentity>,
+    <Answered value={answered}>
+      <BoardIdentity value={board}>
+        <FaceIdentity value={face}>
+          <DatabasePane
+            game={{ id: 1, picture: { revision: 4 } } as Game}
+            app={{} as App}
+          />
+        </FaceIdentity>
+      </BoardIdentity>
+    </Answered>,
   );
 }
 
 /** Draws the panel and runs its effects, as the browser does for a panel on screen. */
-async function showPane(face: object, board: object = {}) {
+async function showPane(
+  face: object,
+  board: object = {},
+  answered: Answers = everything,
+) {
   remembered.marker = { closest: () => null };
   effects.length = 0;
-  const pane = await drawPane(face, board);
+  const pane = await drawPane(face, board, answered);
   for (const run of effects.splice(0)) run();
   return pane;
 }
@@ -294,7 +318,7 @@ test("the toolbar adds a cloud tile without contacting anything", async () => {
   );
   expect(names).toEqual([
     "Choose comparison sources…",
-    "Add a collection in Files",
+    "Add a database in Files",
   ]);
   expect(button.active).toBe(false);
   expect(button.disabled).toBe(false);
@@ -793,7 +817,7 @@ test("the panel shows the granted catalog, then the credit beside the results, a
   expect(await drawPane(face)).toContain("Choose a collection.");
 });
 
-test("Moves shows a few games from the same Cloud answer and opens one at its ply", async () => {
+test("Moves shows the games from the same Cloud answer and opens one at its ply", async () => {
   const search = await connectedSearch();
   const face = {};
   search.positionSearch(face).setCloud();
@@ -826,9 +850,8 @@ test("Moves shows a few games from the same Cloud answer and opens one at its pl
   expect(pane.indexOf('aria-label="Zobrist Cloud"')).toBeLessThan(
     pane.indexOf('aria-label="Zobrist Cloud games"'),
   );
-  expect(pane).toContain("5 of 120 games · Page 1 of 2");
-  expect(pane).toContain("Ada 5");
-  expect(pane).not.toContain("Ada 6");
+  expect(pane).toContain("100 of 120 games · Page 1 of 2");
+  expect(pane).toContain("Ada 100");
   expect(pane).not.toContain("Next</button>");
   expect(ask.mock.calls).toEqual([[{ type: "ConnectCloud" }]]);
 
@@ -872,9 +895,140 @@ test("a device without Cloud access gets an explanation and keeps its local tool
 
   search.positionSearch(face).select("/games/local.pgn");
   const local = await drawPane(face);
-  expect(local).toContain('aria-label="Reference database"');
-  expect(local).toContain("Lichess Masters");
+  expect(local).toContain(">Database</strong>");
+  expect(local).toContain("Add a database or import a PGN in Files.");
+  expect(local).not.toContain("Lichess");
   expect(local).not.toContain("Cloud");
+});
+
+test.each([
+  ["Waiting", "Your Zobrist account is waiting for approval.", "Check again"],
+  ["Blocked", "Your Zobrist account is blocked.", undefined],
+])(
+  "a tile refused as %s offers only what can help",
+  async (refusal, message, action) => {
+    const search = await connectedSearch({ type: "Refused", refusal });
+    const face = {};
+    search.positionSearch(face).setCloud();
+    const alert = (await drawPane(face)).match(
+      /<p[^>]*role="alert">.*?<\/p>/,
+    )?.[0];
+    expect(alert).toContain(message);
+    expect(alert?.match(/<button[^>]*>([^<]*)</)?.[1]).toBe(action);
+  },
+);
+
+test("without databases on a device the tools offer only the Cloud and its open tile", async () => {
+  await connectedSearch();
+  const tile = { tile: {}, reveal: vi.fn(), close: vi.fn() };
+  const tools = await drawTools(
+    { addReference: undefined, references: [tile] },
+    {},
+    cloudOnly,
+  );
+  expect(toolbar).not.toHaveBeenCalled();
+  expect(listed(tools).map(({ name }) => name)).toEqual([
+    "Alpha Games",
+    "Beta Games",
+  ]);
+  expect(tools.active).toBe(false);
+  expect(tools.disabled).toBe(false);
+  pick(tools, "Beta Games");
+  expect(tile.reveal).toHaveBeenCalledOnce();
+});
+
+test("without databases on a device the tile starts at the collections and sends no position", async () => {
+  const search = await connectedSearch(granted);
+  const face = {};
+  expect(await showPane(face, {}, cloudOnly)).toBe("");
+  expect(search.positionSearch(face).cloud()).toEqual({
+    collection: undefined,
+    page: 1,
+  });
+  const catalog = await showPane(face, {}, cloudOnly);
+  expect(catalog).toContain("Choose a collection.");
+  expect(catalog).not.toContain("Compare");
+  expect(await showPane(face)).toContain("Compare");
+  await wait(1000);
+  expect(asked("SearchCloudPosition")).toEqual([]);
+  expect(asked("SearchDatabasePosition")).toEqual([]);
+});
+
+test("a signed-out player gets a sign-in and no error", async () => {
+  const search = await connectedSearch({
+    type: "Refused",
+    refusal: "SignedOut",
+  });
+  const face = {};
+  search.positionSearch(face).setCloud();
+  const pane = await drawPane(face);
+  expect(pane).toMatch(
+    /role="status"><span>Sign in to Zobrist to use the Cloud databases\.<\/span><button[^>]*>Sign in</,
+  );
+  expect(pane).not.toContain('role="alert"');
+});
+
+test("signing in continues the click on Cloud, and signing out ends the choice", async () => {
+  const search = await import("./positionSearch");
+  const board = {};
+  const view = search.positionSearch({});
+  view.subscribe(() => {});
+  view.startCloud(board);
+  search.cloudSession.connect();
+  await answer("ConnectCloud", { type: "Refused", refusal: "SignedOut" });
+  expect(view.cloud()).toEqual({ collection: undefined, page: 1 });
+
+  search.cloudSession.accountChanged();
+  await answer("ConnectCloud", granted);
+  expect(view.cloud()).toEqual({ collection: "archive", page: 1 });
+
+  search.cloudSession.accountChanged();
+  await answer("ConnectCloud", { type: "Refused", refusal: "SignedOut" });
+  expect(view.cloud()).toEqual({ collection: undefined, page: 1 });
+});
+
+test("an account that changes during a connection is asked again, and the earlier answer counts for nothing", async () => {
+  const search = await import("./positionSearch");
+  search.cloudSession.connect();
+  const earlier = next("ConnectCloud");
+  search.cloudSession.accountChanged();
+  await wait();
+  expect(asked("ConnectCloud")).toHaveLength(2);
+  const refused = { type: "Refused", refusal: "SignedOut" } as const;
+  await answer("ConnectCloud", refused);
+  expect(search.cloudSession.current()).toEqual(refused);
+  earlier.resolve(granted);
+  await wait();
+  expect(search.cloudSession.current()).toEqual(refused);
+});
+
+test("the click on Cloud waits while the player signs in on another page", async () => {
+  const search = await import("./positionSearch");
+  const view = search.positionSearch({});
+  const hide = view.subscribe(() => {});
+  view.startCloud({});
+  search.cloudSession.connect();
+  await answer("ConnectCloud", { type: "Refused", refusal: "SignedOut" });
+  hide();
+  search.cloudSession.accountChanged();
+  await answer("ConnectCloud", granted);
+  expect(view.cloud()).toEqual({ collection: "archive", page: 1 });
+});
+
+test("a session that ends during a search asks every tile to sign in again", async () => {
+  const search = await connectedSearch(granted);
+  const face = {};
+  search.positionSearch(face).setCloud("archive");
+  await showPane(face);
+  await wait(350);
+  await answer("SearchCloudPosition", {
+    type: "Refused",
+    refusal: "SignedOut",
+  });
+  expect(search.cloudSession.current()).toEqual({
+    type: "Refused",
+    refusal: "SignedOut",
+  });
 });
 
 test("a comparison offers granted cloud sources and holds back planned ones", async () => {
@@ -889,7 +1043,11 @@ test("a comparison offers granted cloud sources and holds back planned ones", as
     ],
   });
   const choices = renderToStaticMarkup(
-    <CloudChoices selected={["/games/local.pgn"]} compare={vi.fn()} />,
+    <CloudChoices
+      app={{} as App}
+      selected={["/games/local.pgn"]}
+      compare={vi.fn()}
+    />,
   );
   expect(
     [...choices.matchAll(/<input([^>]*)\/><span>([^<]*)</g)].map(
@@ -974,6 +1132,29 @@ test("concurrent tiles share one connection request", async () => {
   next("ConnectCloud").reject(new Error("https://private-host.invalid"));
   await wait();
   expect(search.cloudSession.current()).toEqual(failed);
+});
+
+test("another account gets its own collections and never those of the last one", async () => {
+  const search = await import("./positionSearch");
+  search.cloudSession.accountChanged();
+  expect(ask).not.toHaveBeenCalled();
+
+  search.cloudSession.connect();
+  await wait();
+  search.cloudSession.accountChanged();
+  expect(asked("ConnectCloud")).toHaveLength(2);
+  await answer("ConnectCloud", granted);
+  expect(search.cloudSession.current()).toEqual({ type: "Connecting" });
+  await answer("ConnectCloud", connected);
+  expect(search.cloudSession.current()).toEqual(connected);
+
+  const board = {};
+  search.pickCloud(board, "alpha");
+  expect(search.cloudDestination(board)?.id).toBe("alpha");
+  search.cloudSession.accountChanged();
+  expect(search.cloudSession.current()).toEqual({ type: "Connecting" });
+  await answer("ConnectCloud", connected);
+  expect(search.cloudDestination(board)).toBeUndefined();
 });
 
 test("cloud searches are debounced, serialized across tiles and latest wins", async () => {

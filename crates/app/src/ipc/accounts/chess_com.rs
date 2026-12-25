@@ -261,7 +261,7 @@ mod tests {
             games.prepare_to_close(false),
             Response::PrepareToClose {
                 message: Some(
-                    "A download is still running. zobrist closes when it finishes. Close again to stop it and quit."
+                    "A download is still running. Zobrist closes when it finishes. Close again to stop it and quit."
                 )
             }
         );

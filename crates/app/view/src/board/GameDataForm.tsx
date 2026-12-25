@@ -1,12 +1,13 @@
 import { ChevronDown } from "lucide-react";
 import {
   type ReactNode,
+  use,
   useId,
   useLayoutEffect,
   useRef,
   useState,
 } from "react";
-import { isSaveKey } from "../component";
+import { Answered, isSaveKey } from "../component";
 import type { DatabaseEntry } from "../generated/DatabaseEntry";
 import type { EditableTag } from "../generated/EditableTag";
 import type { GamePicture } from "../generated/GamePicture";
@@ -96,6 +97,8 @@ export function GameDataForm({
   onSave,
   onClose,
 }: Props) {
+  // Where no file can be picked, each new game becomes an analysis of its own.
+  const picksFile = use(Answered)("PickPgnPath");
   const resultId = useId();
   const headingId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -231,39 +234,53 @@ export function GameDataForm({
       >
         {saving && (
           <div className={destinationRow}>
-            <div className={field}>
-              <span className={fieldName}>Source</span>
-              <FileLocation
-                path={source}
-                placeholder={
-                  picture.canSaveCopy ? "Game copy" : "Current board"
-                }
-              />
-            </div>
-            <div className={field} aria-live="polite">
-              <span className={fieldName}>Append game to</span>
-              <FileLocation
-                path={destination}
-                placeholder="Choose a PGN file or database"
-              />
-            </div>
+            {picksFile ? (
+              <>
+                <div className={field}>
+                  <span className={fieldName}>Source</span>
+                  <FileLocation
+                    path={source}
+                    placeholder={
+                      picture.canSaveCopy ? "Game copy" : "Current board"
+                    }
+                  />
+                </div>
+                <div className={field} aria-live="polite">
+                  <span className={fieldName}>Append game to</span>
+                  <FileLocation
+                    path={destination}
+                    placeholder="Choose a PGN file or database"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className={field}>
+                <span className={fieldName}>Save as</span>
+                <strong>New analysis</strong>
+              </div>
+            )}
             <div className={pickers}>
-              <button
-                type="button"
-                className="actionButton"
-                disabled={busy}
-                onClick={() => void choose("File")}
-              >
-                Existing PGN…
-              </button>
-              <button
-                type="button"
-                className="actionButton"
-                disabled={busy}
-                onClick={() => void choose("New")}
-              >
-                New PGN…
-              </button>
+              {picksFile && (
+                <>
+                  {" "}
+                  <button
+                    type="button"
+                    className="actionButton"
+                    disabled={busy}
+                    onClick={() => void choose("File")}
+                  >
+                    Existing PGN…
+                  </button>
+                  <button
+                    type="button"
+                    className="actionButton"
+                    disabled={busy}
+                    onClick={() => void choose("New")}
+                  >
+                    New PGN…
+                  </button>
+                </>
+              )}
               {entries.length > 0 && (
                 <div className={choice}>
                   <select
@@ -349,15 +366,6 @@ export function GameDataForm({
           </div>
         </div>
         <div className={actions}>
-          {mode === "openToSave" && (
-            <button
-              className="actionButton"
-              type="submit"
-              disabled={busy || !destination || !!problem}
-            >
-              {database ? (busy ? "Adding…" : "Add game") : "Save"}
-            </button>
-          )}
           <button
             className="actionButton"
             type="button"
@@ -366,6 +374,15 @@ export function GameDataForm({
           >
             {mode === "openToSave" ? "Cancel" : "Close"}
           </button>
+          {mode === "openToSave" && (
+            <button
+              className="actionButton mainButton"
+              type="submit"
+              disabled={busy || !destination || !!problem}
+            >
+              {database ? (busy ? "Adding…" : "Add game") : "Save"}
+            </button>
+          )}
         </div>
       </form>
     </dialog>

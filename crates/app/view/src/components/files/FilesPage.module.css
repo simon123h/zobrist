@@ -1,19 +1,7 @@
-.actions,
 .row {
   display: flex;
   align-items: center;
   gap: var(--files-toolbar-gap);
-}
-
-.actions {
-  flex-wrap: wrap;
-}
-
-.heading {
-  margin: 0;
-  overflow-wrap: anywhere;
-  font-size: var(--heading-size);
-  font-weight: var(--heading-weight);
 }
 
 .collection {
@@ -55,12 +43,6 @@
   max-width: 60%;
 }
 
-.matches {
-  margin-left: auto;
-  color: var(--file-line-color);
-  font-size: var(--analysis-subtitle-size);
-}
-
 .collectionTools {
   display: grid;
   grid-template-columns: minmax(0, var(--user-content-width)) auto;
@@ -92,8 +74,7 @@
 }
 
 .search input,
-.collectionTools select,
-.filters select {
+.collectionTools select {
   min-width: 0;
   height: var(--field-height);
   padding: var(--field-padding);
@@ -162,80 +143,6 @@
   white-space: nowrap;
 }
 
-.filters {
-  position: sticky;
-  top: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--files-toolbar-gap);
-  padding: var(--list-gap-above) 0 var(--files-toolbar-gap);
-  background: var(--background-color);
-}
-
-.filters .search {
-  flex: 1 1 var(--tab-width);
-}
-
-.filters button[aria-label] {
-  justify-content: center;
-  width: var(--button-height);
-  padding: 0;
-}
-
-.filters button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.tableArea {
-  overflow-x: auto;
-}
-
-.tableArea .games {
-  min-width: var(--user-content-width);
-  margin-top: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.games th {
-  background: var(--button-background-color);
-}
-
-.games th button {
-  display: flex;
-  align-items: center;
-  gap: var(--tab-strip-gap);
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.games th[aria-sort],
-.games th button:hover,
-.games td:first-child {
-  color: var(--analysis-accent);
-}
-
-.games th[aria-sort] button {
-  font-weight: var(--top-bar-name-weight);
-}
-
-.games th svg {
-  width: var(--analysis-subtitle-size);
-  height: var(--analysis-subtitle-size);
-}
-
-.games tr[aria-selected="true"],
-.games tr:focus-within {
-  background: var(--top-bar-background-color);
-}
-
 @container page (width < 790px) {
   .dropHint {
     display: none;
@@ -250,4 +157,15 @@
   color: var(--analysis-accent);
   width: 14px;
   height: 14px;
+}
+.path {
+  margin-top: var(--files-toolbar-gap);
+}
+
+/* Earlier states can be long, so the page scrolls before the games disappear. */
+.games {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 200px;
 }

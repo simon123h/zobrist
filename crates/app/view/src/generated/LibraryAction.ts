@@ -4,4 +4,4 @@ import type { LibraryFolder } from "./LibraryFolder";
 /**
  * Player actions, with no free-form path supplied by the view.
  */
-export type LibraryAction = "Location" | "Choose" | "Default" | { "Open": LibraryFolder | null } | "PreviousProfiles" | { "Merge": string } | { "ReviewLichess": string } | { "ImportLichess": string };
+export type LibraryAction = "Location" | "Choose" | "Default" | { "Open": LibraryFolder | null } | "OpenData" | "PreviousProfiles" | { "Merge": string } | { "ReviewLichess": string } | { "ImportLichess": string };

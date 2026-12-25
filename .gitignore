@@ -2,6 +2,7 @@
 **/node_modules
 /crates/app/gen/
 /crates/app/view/dist/
+/crates/app/view/src/web/rust/
 /.claude/
 *.log
 .env

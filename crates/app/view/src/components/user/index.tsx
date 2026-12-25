@@ -10,6 +10,7 @@ export const user = {
       <UserPage
         active={active ?? true}
         onAccountChange={() => app.tell("accountsChanged", undefined)}
+        onZobristChange={() => app.tell("zobristAccountChanged", undefined)}
       />
     ),
   },

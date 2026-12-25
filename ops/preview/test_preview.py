@@ -48,6 +48,11 @@ def grant(name, code, collections):
             "codeSha256": hashlib.sha256(code.encode()).hexdigest()}
 
 
+def profile(name, collections):
+    return {"id": name, "name": name, "state": "active", "storageBytes": 1024**3,
+            "usedBytes": 0, "administrator": False, "collections": collections}
+
+
 def contents(directory):
     return {path.relative_to(directory).as_posix(): path.is_file() and path.read_bytes()
             for path in directory.rglob("*")}
@@ -123,8 +128,8 @@ class Preview(unittest.TestCase):
             self.assertFalse(json.loads(request(port, "/auth/session")[2])["google"])
             status, headers, account = request(port, "/api/me", first)
             self.assertEqual(status, 200)
-            self.assertEqual(json.loads(account), {"id": "first", "name": "first", "collections": [
-                {"id": "shared", "name": "shared"}, {"id": "limited", "name": "limited"}]})
+            self.assertEqual(json.loads(account), profile("first", [
+                {"id": "shared", "name": "shared"}, {"id": "limited", "name": "limited"}]))
             self.assertNotIn("x-zobrist-web-errors", headers)
             status, _, created = request(port, analyses, first, "POST", original)
             self.assertEqual(status, 200)
@@ -209,9 +214,9 @@ class Preview(unittest.TestCase):
 
         def check_access(port):
             self.assertEqual(json.loads(request(port, "/api/me", everything)[2]),
-                             {"id": "everything", "name": "everything", "collections": described})
+                             profile("everything", described))
             self.assertEqual(json.loads(request(port, "/api/me", club)[2]),
-                             {"id": "club", "name": "club", "collections": [described[3]]})
+                             profile("club", [described[3]]))
             for code, granted in ((everything, described), (club, [described[3]])):
                 for entry in granted:
                     position = f"/api/collections/{entry['id']}/position"

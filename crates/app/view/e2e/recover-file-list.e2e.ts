@@ -20,7 +20,7 @@ const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
 );
 const collection = (app: WebdriverIO.Browser) =>
-  app.$('main:not([hidden]) section[aria-label="Collection"]');
+  app.$('main:not([hidden]) section[aria-label="Files and folders"]');
 const status = (app: WebdriverIO.Browser) =>
   collection(app).$('[role="status"]');
 const recover = (app: WebdriverIO.Browser) =>
@@ -70,7 +70,7 @@ describe("recovery of the PGN files collection", () => {
       ["Folder", club],
       ["File", study],
     ];
-    const unreadable = `Could not read the file collection at ${live}. Your existing PGN files are untouched.`;
+    const unreadable = `Could not read the list of files at ${live}. Your existing PGN files are untouched.`;
     recoveryMessage = `${unreadable} Choose Recover file list to restore the last good copy.`;
     manualMessage = `${unreadable} Restore the list from a backup or move it aside, then reopen Files.`;
   });

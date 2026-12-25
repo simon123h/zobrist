@@ -441,7 +441,6 @@ describe("Lichess in a database tile", () => {
             await app.setWindowSize(1280, 800);
             await app.$("header").$("aria/New board").click();
             await showBoardTile("Engine", app);
-            await choose("Engine options", "Lichess Engine", app);
             await choose("Cloud options", "Lichess Masters", app);
             let slow = await received(1);
             if (held === "Cloud") {
@@ -449,7 +448,7 @@ describe("Lichess in a database tile", () => {
               await expect(
                 explorer.$('button[aria-label="Play e4"]'),
               ).toBeDisplayed();
-              await cloud.$("aria/Start engine").click();
+              await choose("Engine options", "Lichess Engine", app);
               slow = await received(2);
             }
             expect([slow.service, slow.fen]).toEqual([held, opening]);
@@ -462,7 +461,8 @@ describe("Lichess in a database tile", () => {
               ),
             );
             await play(app, "e2", "e4", "e4");
-            if (held === "Explorer") await cloud.$("aria/Start engine").click();
+            if (held === "Explorer")
+              await choose("Engine options", "Lichess Engine", app);
             // Both lookups become due while the slow reply keeps the site busy.
             await app.pause(550);
             expect(lookups).toHaveLength(before);

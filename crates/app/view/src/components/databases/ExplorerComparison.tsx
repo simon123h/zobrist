@@ -16,6 +16,7 @@ import { errorText } from "../../ipc";
 import { CloudColumn } from "./CloudPane";
 import styles from "./Comparison.module.css";
 import { ExplorerGames } from "./ExplorerPane";
+import { LichessSignIn } from "./LichessSignIn";
 import { OnlineFilter } from "./OnlineFilter";
 import {
   cloudAt,
@@ -104,7 +105,7 @@ export function ExplorerComparison({
         ? answer.value
         : undefined;
     const counts = new Map<string, number>();
-    if (value && value.type !== "Refused") {
+    if (value && "moves" in value) {
       for (const row of value.moves) {
         moves.set(row.san, row.play);
         counts.set(row.san, "counts" in row ? row.counts.games : row.games);
@@ -213,6 +214,7 @@ export function ExplorerComparison({
                             </div>
                             <CloudColumn
                               key={key}
+                              app={app}
                               query={{ ...board, collection, page: 1 }}
                               total={total}
                               show={(value) =>
@@ -262,6 +264,7 @@ export function ExplorerComparison({
                           )}
                           <ColumnStatus
                             key={key}
+                            app={app}
                             value={value}
                             total={total}
                             request={(show, active) =>
@@ -387,11 +390,13 @@ export function ExplorerComparison({
 
 // Keep each source mounted across changes in other columns, including a failed lookup.
 function ColumnStatus({
+  app,
   value,
   total,
   request,
   show,
 }: {
+  app: App;
   value: Answer | undefined;
   total: number | undefined;
   request: (
@@ -414,6 +419,14 @@ function ColumnStatus({
       ),
     [attempt],
   );
+  function retry() {
+    setPending(true);
+    setAttempt(attempt + 1);
+  }
+  if (!pending && value?.type === "SignInNeeded")
+    return (
+      <LichessSignIn expired={value.expired} app={app} onConnected={retry} />
+    );
   return (
     <div ref={status} role="status">
       {pending ? (
@@ -421,13 +434,7 @@ function ColumnStatus({
       ) : value && "reason" in value ? (
         <>
           <span className={alert}>{value.reason}</span>
-          <button
-            type="button"
-            onClick={() => {
-              setPending(true);
-              setAttempt(attempt + 1);
-            }}
-          >
+          <button type="button" onClick={retry}>
             Retry
           </button>
         </>

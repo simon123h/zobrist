@@ -61,7 +61,7 @@ impl fmt::Display for PlayerExportError {
             ),
             Self::Collection(error) => write!(
                 formatter,
-                "Could not add the games to the collection: {error}"
+                "Could not add the games to the database: {error}"
             ),
         }
     }

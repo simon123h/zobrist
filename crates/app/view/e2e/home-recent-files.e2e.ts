@@ -1,11 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempDisposableSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@wdio/globals";
@@ -14,6 +7,7 @@ import { expectText } from "./expect-text";
 import { answerNextPicker, pick } from "./file-picker";
 import { documentTab, filesAction, showRecent } from "./library";
 import { expectRecent, recent } from "./recent-files";
+import { temporaryFolder } from "./remove-folder";
 
 const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
@@ -28,7 +22,7 @@ async function showRecentFiles(app: WebdriverIO.Browser) {
 
 describe("recent PGN files in Files", () => {
   it("opens a PGN directly from Files and leaves it in place on cancellation", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const path = join(work.path, "Local.pgn");
     writeFileSync(path, game);
     await withDesktopApp(join(work.path, "data"), async (app) => {
@@ -49,7 +43,7 @@ describe("recent PGN files in Files", () => {
   });
 
   it("opens a pasted game once and resumes it after starting a separate position", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     await withDesktopApp(join(work.path, "data"), async (app) => {
       const tabs = () => app.$$('header [role="tab"][data-board-tab]');
       const selected = () =>
@@ -80,7 +74,7 @@ describe("recent PGN files in Files", () => {
   });
 
   it("keeps User and Settings in the window while long file and game lists scroll", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const data = join(work.path, "data");
     const directory = join(data, "io.github.echo8134.zobrist.nightly");
     mkdirSync(directory, { recursive: true });
@@ -147,7 +141,7 @@ describe("recent PGN files in Files", () => {
   });
 
   it("opens the selected Final.pgn and remembers it first after quitting", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const club = join(work.path, "Club", "Final.pgn");
     const league = join(work.path, "League", "Final.pgn");
     mkdirSync(join(work.path, "Club"));
@@ -157,9 +151,26 @@ describe("recent PGN files in Files", () => {
 
     await withDesktopApp(join(work.path, "data"), async (app) => {
       await expect(app.$("main:not([hidden]) h1")).toHaveText("Files");
+      for (const [button, picker] of [
+        ["Open a file…", "PickCollectionFile"],
+        ["Create a database…", "PickNewDatabasePath"],
+      ] as const) {
+        await answerNextPicker(picker, null, app);
+        await app.$("main:not([hidden])").$(`button=${button}`).click();
+        await app.waitUntil(() =>
+          app.execute<boolean, []>("return Boolean(window.pickerRequest)"),
+        );
+      }
       await showRecent(app);
       await expect(recent(app).$("h2")).toHaveText("Recent files");
       await expect(recent(app).$("p")).toHaveText("No recent files yet.");
+      // Without an open board, the panel starts where the page does.
+      expect(await recent(app).getLocation("x")).toBe(
+        await app
+          .$("main:not([hidden])")
+          .$('.//h2[.="Open a file to get started"]/..')
+          .getLocation("x"),
+      );
       await app.$("nav").$("aria/Files").click();
       // The path appears before the file is open. The game row does not.
       for (const [path, white] of [
@@ -203,7 +214,7 @@ describe("recent PGN files in Files", () => {
       ]);
       await app.$("nav").$("aria/Files").click();
       await app
-        .$(`section[aria-label="Collection"] button[title="${league}"]`)
+        .$(`section[aria-label="Files and folders"] button[title="${league}"]`)
         .click();
       await expect(selection(app).$(`p=${league}`)).toBeDisplayed();
       await expect(selection(app).$("td=Lea")).toBeDisplayed();
@@ -213,7 +224,7 @@ describe("recent PGN files in Files", () => {
   }).timeout(60_000);
 
   it("keeps the ten latest opens in order when a recent file is missing", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const folder = join(work.path, "Games");
     mkdirSync(folder);
     const paths = Array.from({ length: 11 }, (_, index) =>
@@ -264,7 +275,7 @@ describe("recent PGN files in Files", () => {
   }).timeout(60_000);
 
   it("explains how to restore a damaged list and still opens a PGN", async () => {
-    using work = mkdtempDisposableSync(join(tmpdir(), "zobrist-"));
+    using work = temporaryFolder();
     const directory = join(
       work.path,
       "data",

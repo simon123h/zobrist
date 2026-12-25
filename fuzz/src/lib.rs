@@ -110,6 +110,7 @@ fn seal(bytes: &mut [u8], content: Range<usize>) -> Option<()> {
 }
 
 const MAGIC: &[u8] = b"ZOBRIST\0";
+const VERSION: u8 = 3;
 const DATABASE_HEADER: usize = 28;
 const STATE_START: usize = 44;
 const SEGMENT_ENTRY: usize = 60;
@@ -127,7 +128,7 @@ pub struct Collection {
 
 impl Collection {
     pub fn read(file: &[u8]) -> Option<Self> {
-        if !file.starts_with(MAGIC) || *file.get(MAGIC.len())? != 2 {
+        if !file.starts_with(MAGIC) || *file.get(MAGIC.len())? != VERSION {
             return None;
         }
         let state = u64_at(file, 12)?;
@@ -188,7 +189,7 @@ impl Collection {
     pub fn file(&self) -> Vec<u8> {
         let mut file = MAGIC.to_vec();
         file.resize(DATABASE_HEADER, 0);
-        file[MAGIC.len()] = 2;
+        file[MAGIC.len()] = VERSION;
         let mut entries = Vec::new();
         for (games, parts) in &self.segments {
             let start = file.len();
@@ -268,7 +269,10 @@ pub fn version_1_file(parts: &[Vec<u8>; 7]) -> Vec<u8> {
     file
 }
 
-const INDEX_FOOTER: usize = 11 * 8 + 4 * 4;
+/// The tables for lists: the offsets of the ratings and codes, and for each of four columns three
+/// offsets and two checksums.
+const LISTS: usize = 2 * 8 + 4 * 32;
+const INDEX_FOOTER: usize = 11 * 8 + 4 * 4 + LISTS;
 
 /// Makes the checksums of a position index match its bytes again, wherever its directories still
 /// lead to a place in it. The reader refuses anything else before it reads the content. The index
@@ -328,7 +332,46 @@ pub fn seal_index(file: &mut [u8]) -> Option<()> {
         let sum = crc32fast::hash(file.get(content)?);
         file[checksum..checksum + 4].copy_from_slice(&sum.to_le_bytes());
     }
+    seal_lists(file, footer + 100, games);
     seal(file, footer..footer + INDEX_FOOTER - 4)
+}
+
+fn seal_lists(file: &mut [u8], tables: usize, games: usize) -> Option<()> {
+    for (table, width) in [(tables, 4), (tables + 8, 2)] {
+        let mut group = u64_at(file, table)?;
+        for first in (0..games.min(1 << 20)).step_by(16 * 1024) {
+            let end = group.checked_add((games - first).min(16 * 1024) * width)?;
+            if seal(file, group..end).is_none() {
+                break;
+            }
+            group = end + 4;
+        }
+    }
+    for column in 0..4 {
+        let column = tables + 16 + column * 32;
+        let [texts, order, groups] = [0, 8, 16].map(|offset| u64_at(file, column + offset));
+        let (texts, order, groups) = (texts?, order?, groups?);
+        let count = games.min(1 << 20).div_ceil(4096);
+        for group in 0..count {
+            let start = u64_at(file, groups.checked_add(group * 8)?);
+            let end = u64_at(file, groups.checked_add(group * 8 + 8)?);
+            if let (Some(start), Some(end)) = (start, end.and_then(|end| end.checked_sub(4)))
+                && start <= end
+            {
+                seal(file, start..end);
+            }
+        }
+        for (content, checksum) in [
+            (texts..order, column + 24),
+            (groups..groups.checked_add(count * 8 + 8)?, column + 28),
+        ] {
+            if let Some(content) = file.get(content) {
+                let sum = crc32fast::hash(content);
+                file[checksum..checksum + 4].copy_from_slice(&sum.to_le_bytes());
+            }
+        }
+    }
+    Some(())
 }
 
 fn seal_list(file: &mut [u8], start: usize, width: usize) -> Option<()> {

@@ -25,7 +25,7 @@ while IFS= read -r command; do
             case "$position" in
                 'position startpos')
                     if [ "$lines" -ge 2 ]; then
-                        echo 'info depth 30 multipv 1 score cp 34 nps 7555000 pv e2e4 e7e5'
+                        echo 'info depth 30 multipv 1 score cp 34 wdl 84 911 5 nodes 25310000 nps 7555000 pv e2e4 e7e5'
                         if [ "${0##*/}" = variation ]; then
                             echo 'info multipv 2 score cp 12 pv e2e4 c7c5 g1f3'
                             if [ -e "$0.rerank" ]; then
@@ -43,10 +43,17 @@ while IFS= read -r command; do
                     fi ;;
                 'position startpos moves e2e4')
                     echo 'info depth 8 score cp 27 pv c7c5 g1f3' ;;
+                # What White threatens after 1. e4, with Black passing.
+                'position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 1')
+                    echo 'info depth 8 score cp 90 pv d2d4' ;;
                 'position startpos moves e2e4 e7e5')
                     echo 'info depth 8 score cp 30 pv g1f3 b8c6' ;;
                 'position fen 8/8/8/8/8/5kq1/8/7K b - - 0 1')
                     echo 'info depth 8 score mate 1 pv g3g2' ;;
+                'position fen 8/8/8/8/8/5kq1/8/7K b - - 0 1 moves g3g2')
+                    # Stockfish says this about a mated side, then ends the search.
+                    echo 'info depth 0 score mate 0'
+                    echo 'bestmove (none)' ;;
             esac ;;
         stop)
             # Engines may finish reporting on the previous position after a stop.

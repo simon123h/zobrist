@@ -11,23 +11,32 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 clap = { version = "4.6.7", features = ["derive"] }
 constant_time_eq = "0.6.2"
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 hex = "0.4.3"
+hmac = "0.13.0"
+http-body-util = "0.1.5"
 sentry = { version = "0.49.6", default-features = false, features = ["transport"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2 = "0.11.1"
 shakmaty = "0.30.2"
-tokio = { version = "1.54.1", features = ["macros", "net", "rt"] }
+time = { version = "0.3.55", features = ["std"] }
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+# The version that axum uses.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+tower-http = { version = "0.6.11", default-features = false, features = ["fs"] }
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default"] }
 url = "2.5.9"
-zobrist-core = { path = "../core", version = "0.4.0" }
-zobrist-store = { path = "../store", version = "0.4.0" }
+zobrist-core = { path = "../core", version = "0.5.0" }
+zobrist-engine = { path = "../engine", version = "0.5.0" }
+zobrist-store = { path = "../store", version = "0.5.0" }
 
 getrandom = "0.4.3"
 tempfile = "3.27.0"
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }

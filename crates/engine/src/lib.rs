@@ -1,23 +1,40 @@
 //! A local UCI engine and the lines it reports for the current board position.
 
+mod exchange;
 mod game_analysis;
+mod game_walk;
+mod move_grades;
+mod opponent;
+#[cfg_attr(any(target_os = "android", target_os = "ios"), path = "built_in.rs")]
+mod process;
+pub mod remote;
 
-pub use game_analysis::{AnalysedGame, GameAnalyser, Mistake};
+pub use exchange::Conversation;
+pub use game_analysis::{AnalysedGame, Comparison, GameAnalyser, Mistake, Standing};
+pub use game_walk::GameConversation;
+pub use move_grades::{MoveGrade, grade_moves};
+pub use opponent::{Candidate, set_rating};
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use shakmaty::{CastlingMode, Chess, EnPassantMode, Position as _, fen::Fen, uci::UciMove};
-use zobrist_core::game::Move;
+use serde::{Deserialize, Serialize};
+use shakmaty::{
+    CastlingMode, Chess, Color, EnPassantMode, Position as _, fen::Fen, san::SanPlus, uci::UciMove,
+};
+use zobrist_core::game::{Move, move_number};
+
+use exchange::{Analysis, Exchange, Report};
+use process::Process;
 
 /// The evaluation in the root side-to-move's perspective.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Score {
     /// Hundredths of a pawn.
     Centipawns(i32),
@@ -25,13 +42,153 @@ pub enum Score {
     Mate(i32),
 }
 
+impl Score {
+    /// The evaluation as a player reads it, from White's point of view. `perspective` is the
+    /// side that this score favours when it is positive.
+    #[must_use]
+    pub fn for_white(self, perspective: Color) -> String {
+        match self {
+            Self::Centipawns(value) => {
+                let white = perspective.fold_wb(i64::from(value), -i64::from(value));
+                let sign = if white < 0 { "−" } else { "+" };
+                let magnitude = white.unsigned_abs();
+                format!("{sign}{}.{:02}", magnitude / 100, magnitude % 100)
+            }
+            Self::Mate(value) => {
+                let winner = if value > 0 { perspective } else { !perspective };
+                let side = winner.fold_wb("White", "Black");
+                format!("{side} mates in {}", value.unsigned_abs())
+            }
+        }
+    }
+}
+
+/// One move of a line, with the position it leads to.
+pub struct Step {
+    /// The move in notation, with its number where the notation of the line shows one.
+    pub text: String,
+    /// The legal move.
+    pub chess_move: shakmaty::Move,
+    /// The position after the move.
+    pub position: Chess,
+}
+
+/// Plays UCI moves from `root`. Nothing if one of them is illegal.
+#[must_use]
+pub fn play_line(moves: &[String], root: &Chess) -> Option<Vec<Step>> {
+    let mut position = root.clone();
+    let mut steps = Vec::with_capacity(moves.len());
+    for coordinates in moves {
+        let chess_move = coordinates
+            .parse::<UciMove>()
+            .ok()?
+            .to_move(&position)
+            .ok()?;
+        let number = if position.turn().is_white() || steps.is_empty() {
+            format!("{} ", move_number(&position))
+        } else {
+            String::new()
+        };
+        let san = SanPlus::from_move_and_play_unchecked(&mut position, chess_move);
+        steps.push(Step {
+            text: format!("{number}{san}"),
+            chess_move,
+            position: position.clone(),
+        });
+    }
+    Some(steps)
+}
+
+/// Writes UCI moves played from `root` as numbered notation. Nothing if one of them is illegal.
+#[must_use]
+pub fn numbered_moves(moves: &[String], root: &Chess) -> Option<String> {
+    let steps = play_line(moves, root)?;
+    let texts: Vec<_> = steps.into_iter().map(|step| step.text).collect();
+    Some(texts.join(" "))
+}
+
+/// How the game ended, if this position has no legal move. An engine has no line for it.
+#[must_use]
+pub fn ending(position: &Chess) -> Option<&'static str> {
+    if position.is_checkmate() {
+        Some("Checkmate")
+    } else if position.is_stalemate() {
+        Some("Stalemate")
+    } else {
+        None
+    }
+}
+
 /// A scored principal variation. The app replays the moves on its board.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Line {
     /// The engine's evaluation of this line.
     pub score: Score,
+    /// How often the engine expects each result, if it says so.
+    pub chances: Option<Chances>,
     /// Moves written in UCI coordinates, beginning at the search position.
     pub moves: Vec<String>,
+}
+
+/// Expected results out of a thousand games, from the perspective of the side to move.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct Chances {
+    /// Games won.
+    pub wins: u16,
+    /// Games drawn.
+    pub draws: u16,
+    /// Games lost.
+    pub losses: u16,
+}
+
+impl Chances {
+    /// White's expected score, then its wins, draws and losses, all in percent. The draws take
+    /// what rounding leaves, so that the three make 100.
+    #[must_use]
+    pub fn for_white(self, perspective: Color) -> String {
+        let percent = |games: u32| (games + 5) / 10;
+        let (wins, losses) =
+            perspective.fold_wb((self.wins, self.losses), (self.losses, self.wins));
+        let score = (u32::from(wins) * 2 + u32::from(self.draws) + 10) / 20;
+        let (wins, losses) = (percent(wins.into()), percent(losses.into()));
+        let draws = 100_u32.saturating_sub(wins + losses);
+        format!("{score}% (+{wins} ={draws} −{losses})")
+    }
+}
+
+/// What a program may take of the computer when the player has not decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Share {
+    /// Search threads.
+    pub threads: i32,
+    /// Megabytes for the hash table.
+    pub hash: i32,
+}
+
+impl Share {
+    /// The share for a computer with this many logical processors, cores and megabytes of memory.
+    /// Where a core runs two threads, one for each core leaves the computer responsive. Otherwise
+    /// one core stays free.
+    #[must_use]
+    pub fn of(processors: usize, cores: usize, memory: u64) -> Self {
+        let threads = if (1..processors).contains(&cores) {
+            cores
+        } else {
+            processors.saturating_sub(1).max(1)
+        };
+        Self {
+            threads: threads.try_into().unwrap_or(i32::MAX),
+            hash: match memory / 24 {
+                0..32 => 16,
+                32..64 => 32,
+                64..128 => 64,
+                128..256 => 128,
+                256..512 => 256,
+                512..1024 => 512,
+                1024.. => 1024,
+            },
+        }
+    }
 }
 
 /// The editor's UCI position and the castling rules used for its moves.
@@ -48,36 +205,81 @@ impl Position {
     /// engine needs the moves too, to see repetitions.
     #[must_use]
     pub fn after(start: &Chess, moves: &[Move], position: &Chess) -> Self {
-        let mode = start.castles().mode();
-        let from = |position| Fen::from_position(position, EnPassantMode::Always);
-        let fen = from(start);
-        let mut command = if fen == Fen::default() {
-            "position startpos".to_owned()
-        } else {
-            format!("position fen {fen}")
-        };
+        let History {
+            start,
+            moves,
+            chess960,
+        } = History::of(start, moves, position);
+        let mut command = start.map_or_else(
+            || "position startpos".to_owned(),
+            |fen| format!("position fen {fen}"),
+        );
         if !moves.is_empty() {
-            command.push_str(" moves");
+            command.push_str(" moves ");
+            command.push_str(&moves.join(" "));
         }
-        for played in moves {
-            let Move::Legal(chess_move) = *played else {
-                // PGN threat annotations can pass a turn. UCI game histories contain legal moves.
-                command = format!("position fen {}", from(position));
-                break;
-            };
-            command.push(' ');
-            command.push_str(&UciMove::from_move(chess_move, mode).to_string());
-        }
+        Self { command, chess960 }
+    }
+
+    /// The search for what the opponent threatens, with the position that its lines start from.
+    /// Nothing while the side to move is in check, because it cannot pass then.
+    #[must_use]
+    pub fn threat(position: &Chess) -> Option<(Self, Chess)> {
+        let passed = position.clone().swap_turn().ok()?;
+        Some((Self::after(&passed, &[], &passed), passed))
+    }
+}
+
+/// How a game reached a position, in the notation of UCI.
+struct History {
+    /// The FEN of the start, unless the game began at the usual one.
+    start: Option<String>,
+    moves: Vec<String>,
+    chess960: bool,
+}
+
+impl History {
+    fn of(start: &Chess, moves: &[Move], position: &Chess) -> Self {
+        let mode = start.castles().mode();
+        let fen = |position| {
+            let fen = Fen::from_position(position, EnPassantMode::Always);
+            (fen != Fen::default()).then(|| fen.to_string())
+        };
+        let legal = moves.iter().map(|played| match *played {
+            Move::Legal(chess_move) => Some(UciMove::from_move(chess_move, mode).to_string()),
+            Move::Null => None,
+        });
+        // PGN threat annotations can pass a turn. UCI game histories contain legal moves.
+        let (start, moves) = legal
+            .collect::<Option<_>>()
+            .map_or_else(|| (fen(position), Vec::new()), |moves| (fen(start), moves));
         Self {
-            command,
+            start,
+            moves,
             chess960: mode == CastlingMode::Chess960,
         }
     }
 }
 
-/// Number of principal variations requested for a position, from one to five.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Number of principal variations requested for a position. A player chooses one to five.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub struct LineCount(u8);
+
+impl LineCount {
+    const MOST_SHOWN: Self = Self(5);
+
+    /// One line for each legal move. A position without a move still counts one.
+    #[must_use]
+    pub fn for_every_move(position: &Chess) -> Self {
+        // No chess position has more than 218 legal moves.
+        Self(
+            u8::try_from(position.legal_moves().len())
+                .unwrap_or(u8::MAX)
+                .max(1),
+        )
+    }
+}
 
 impl TryFrom<u8> for LineCount {
     type Error = &'static str;
@@ -105,62 +307,22 @@ pub struct Snapshot {
     pub name: String,
     /// Most recent search depth in plies for this search.
     pub depth: Option<u32>,
+    /// Positions searched so far.
+    pub nodes: Option<u64>,
     /// Most recent speed reported for this search.
     pub nodes_per_second: Option<u64>,
+    /// Search threads the program was started with, if it has such a setting.
+    pub threads: Option<i32>,
+    /// Megabytes of its hash table, if it has such a setting.
+    pub hash: Option<i32>,
     /// Line count after applying the program's limit.
     pub line_count: LineCount,
-    /// Largest line count available for this engine.
+    /// Largest line count that a player can choose for this engine.
     pub maximum_lines: LineCount,
+    /// Whether the engine ended this search by itself.
+    pub finished: bool,
     /// The scored variations received so far, in rank order.
     pub lines: Vec<Line>,
-}
-
-struct Search {
-    revision: usize,
-    position: Position,
-    line_count: LineCount,
-}
-
-struct Analysis {
-    // Two changes can return to the same position and count before the worker wakes.
-    search_number: usize,
-    name: String,
-    desired: Option<Search>,
-    maximum_lines: LineCount,
-    report: Result<Report, String>,
-}
-
-#[derive(Default)]
-struct Report {
-    depth: Option<u32>,
-    nodes_per_second: Option<u64>,
-    lines: BTreeMap<usize, Line>,
-}
-
-impl Analysis {
-    fn target(&self) -> Option<(usize, LineCount)> {
-        self.desired
-            .as_ref()
-            .map(|search| (search.revision, search.line_count.min(self.maximum_lines)))
-    }
-
-    fn new(path: &Path, revision: usize, position: Position, line_count: LineCount) -> Self {
-        Self {
-            search_number: 0,
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            desired: Some(Search {
-                revision,
-                position,
-                line_count,
-            }),
-            maximum_lines: LineCount(5),
-            report: Ok(Report::default()),
-        }
-    }
 }
 
 enum Event {
@@ -170,7 +332,7 @@ enum Event {
 }
 
 struct Program {
-    child: Child,
+    process: Process,
     events: SyncSender<Event>,
     receive: Receiver<Event>,
     write: Sender<String>,
@@ -185,24 +347,7 @@ fn engine_text(line: Vec<u8>) -> String {
 
 impl Program {
     fn launch(path: &Path) -> io::Result<Self> {
-        let mut command = Command::new(path);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let (Some(output), Some(mut input)) = (child.stdout.take(), child.stdin.take()) else {
-            drop(child.kill());
-            drop(child.wait());
-            return Err(io::Error::other("Could not open the engine pipes."));
-        };
+        let (process, output, mut input) = Process::start(path)?;
         let (events, receive) = mpsc::sync_channel(16);
         let reader = events.clone();
         thread::spawn(move || {
@@ -233,7 +378,7 @@ impl Program {
             }
         });
         Ok(Self {
-            child,
+            process,
             events,
             receive,
             write,
@@ -244,20 +389,19 @@ impl Program {
         drop(self.write.send("quit".to_owned()));
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if self.process.has_ended() {
                 return;
             }
             // An engine blocked on a full output pipe cannot read `quit`.
             drop(self.receive.recv_timeout(Duration::from_millis(5)));
         }
-        drop(self.child.kill());
-        drop(self.child.wait());
+        self.process.kill();
     }
 }
 
 impl Drop for Program {
     fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+        if !self.process.has_ended() {
             self.stop(Duration::from_millis(150));
         }
     }
@@ -296,11 +440,29 @@ pub fn test_engine(path: &Path) -> io::Result<Identity> {
     handshake(path, |_| {}).map(|(_, identity)| identity)
 }
 
+/// The controls of the one engine of a phone. It has no room for a second start, so they are read
+/// from the first one. A computer never fills this.
+static BUILT_IN_OPTIONS: OnceLock<Vec<EngineOption>> = OnceLock::new();
+
 /// Read a program's advertised controls without setting any options or starting a search.
 pub fn engine_options(path: &Path) -> io::Result<Vec<EngineOption>> {
+    if let Some(options) = BUILT_IN_OPTIONS.get() {
+        return Ok(options.clone());
+    }
     let mut options = Options::default();
     handshake(path, |line| options.observe(line))?;
+    options.keep_built_in();
     Ok(options.into_list())
+}
+
+/// Reads the controls from what a program said up to `uciok`.
+#[must_use]
+pub fn read_options<'line>(output: impl IntoIterator<Item = &'line str>) -> Vec<EngineOption> {
+    let mut options = Options::default();
+    for line in output {
+        options.observe(line);
+    }
+    options.into_list()
 }
 
 fn handshake(path: &Path, mut observe: impl FnMut(&str)) -> io::Result<(Program, Identity)> {
@@ -382,25 +544,51 @@ impl Engine {
         position: Position,
         line_count: LineCount,
     ) -> io::Result<Self> {
-        Self::start_with_options(path, revision, position, line_count, BTreeMap::new())
+        Self::start_with_options(path, revision, position, line_count, BTreeMap::new(), None)
     }
 
-    /// Start analysis with overrides that still match this program's current UCI options.
+    /// Start analysis with overrides that still match this program's current UCI options. The
+    /// share stands in for threads and memory that have no override.
     pub fn start_with_options(
         path: &Path,
         revision: usize,
         position: Position,
         line_count: LineCount,
         values: BTreeMap<String, String>,
+        share: Option<Share>,
+    ) -> io::Result<Self> {
+        let analysis = Analysis::new(path, revision, position, line_count);
+        Self::launch(path, analysis, values, share)
+    }
+
+    /// Start an engine that thinks this long at most about each position and then waits for the
+    /// next one.
+    pub fn start_with_limit(
+        path: &Path,
+        revision: usize,
+        position: Position,
+        line_count: LineCount,
+        values: BTreeMap<String, String>,
+        share: Option<Share>,
+        thinking_time: Duration,
+    ) -> io::Result<Self> {
+        let mut analysis = Analysis::new(path, revision, position, line_count);
+        analysis.thinking_time = Some(thinking_time);
+        Self::launch(path, analysis, values, share)
+    }
+
+    fn launch(
+        path: &Path,
+        analysis: Analysis,
+        values: BTreeMap<String, String>,
+        share: Option<Share>,
     ) -> io::Result<Self> {
         let mut program = Program::launch(path)?;
         let events = program.events.clone();
-        let analysis = Arc::new(Mutex::new(Analysis::new(
-            path, revision, position, line_count,
-        )));
+        let analysis = Arc::new(Mutex::new(analysis));
         let shared = Arc::clone(&analysis);
         let worker = thread::spawn(move || {
-            match run(&shared, &program.receive, &program.write, &values) {
+            match run(&shared, &program.receive, &program.write, values, share) {
                 // A stopped engine can be briefly busy. A failed one keeps the short limit.
                 Ok(()) => program.stop(Duration::from_secs(1)),
                 Err(message) => lock(&shared).report = Err(message.to_owned()),
@@ -415,39 +603,14 @@ impl Engine {
 
     /// Follow the newest position and immediately clear lines when its search changes.
     pub fn set_search(&mut self, revision: usize, position: Position, line_count: LineCount) {
-        let mut analysis = lock(&self.analysis);
-        let line_count = line_count.min(analysis.maximum_lines);
-        if analysis.target().is_some_and(|(current, count)| {
-            current > revision || (current, count) == (revision, line_count)
-        }) {
-            return;
+        if lock(&self.analysis).set_search(revision, position, line_count) {
+            drop(self.events.try_send(Event::SearchChanged));
         }
-        analysis.search_number = analysis.search_number.strict_add(1);
-        analysis.desired = Some(Search {
-            revision,
-            position,
-            line_count,
-        });
-        if let Ok(report) = &mut analysis.report {
-            *report = Report::default();
-        }
-        drop(self.events.try_send(Event::SearchChanged));
     }
 
     /// Read the latest scored lines, in rank order, and their position revision.
     pub fn snapshot(&self) -> Result<Snapshot, String> {
-        let analysis = lock(&self.analysis);
-        let (revision, line_count) = analysis.target().ok_or("Engine stopped.")?;
-        let report = analysis.report.as_ref().map_err(Clone::clone)?;
-        Ok(Snapshot {
-            revision,
-            name: analysis.name.clone(),
-            depth: report.depth,
-            nodes_per_second: report.nodes_per_second,
-            line_count,
-            maximum_lines: analysis.maximum_lines,
-            lines: report.lines.values().cloned().collect(),
-        })
+        lock(&self.analysis).snapshot()
     }
 }
 
@@ -466,76 +629,33 @@ fn lock(analysis: &Mutex<Analysis>) -> MutexGuard<'_, Analysis> {
     analysis.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Clone, Copy)]
-enum Phase {
-    Configure,
-    Start,
-    Identify,
-    Ready,
-    Search(usize),
-    Stop,
-    Finished(usize),
-}
-
 fn run(
     analysis: &Mutex<Analysis>,
     receive: &Receiver<Event>,
     write: &Sender<String>,
-    values: &BTreeMap<String, String>,
+    values: BTreeMap<String, String>,
+    share: Option<Share>,
 ) -> Result<(), &'static str> {
     const DISCONNECTED: &str = "The engine disconnected.";
     const TIMED_OUT: &str = "The engine did not answer in time.";
-    let send = |command: &str| write.send(command.to_owned()).map_err(|_| DISCONNECTED);
+    let send = |command: String| write.send(command).map_err(|_| DISCONNECTED);
     let deadline = || Instant::now() + Duration::from_secs(5);
-    let mut phase = Phase::Identify;
+    let mut exchange = Exchange::new(values, share);
     let mut until = Some(deadline());
-    let mut maximum_lines = LineCount(1);
-    let mut line_count = LineCount(1);
-    let mut supports_chess960 = false;
-    let mut options = Options::default();
-    let mut chess960 = false;
-    send("uci")?;
+    send("uci".to_owned())?;
     loop {
-        {
+        let commands = {
             let analysis = lock(analysis);
             let Some(search) = &analysis.desired else {
                 return Ok(());
             };
-            let requested = search.line_count.min(analysis.maximum_lines);
-            if let Phase::Search(number) = phase
-                && number != analysis.search_number
-            {
-                send("stop")?;
-                phase = Phase::Stop;
-                until = Some(deadline());
-            } else if let Phase::Finished(number) = phase
-                && number != analysis.search_number
-            {
-                phase = Phase::Start;
+            exchange.follow(&analysis, search)?
+        };
+        if !commands.is_empty() {
+            for command in commands {
+                send(command)?;
             }
-            if matches!(phase, Phase::Configure | Phase::Start) {
-                if matches!(phase, Phase::Configure) || line_count != requested {
-                    line_count = requested;
-                    if maximum_lines.0 > 1 {
-                        send(&format!("setoption name MultiPV value {}", line_count.0))?;
-                    }
-                } else if chess960 != search.position.chess960 {
-                    if !supports_chess960 {
-                        return Err("This engine does not support Chess960 castling.");
-                    }
-                    chess960 = search.position.chess960;
-                    send(&format!("setoption name UCI_Chess960 value {chess960}"))?;
-                } else {
-                    send(&search.position.command)?;
-                    send("go infinite")?;
-                    phase = Phase::Search(analysis.search_number);
-                    until = None;
-                    continue;
-                }
-                send("isready")?;
-                phase = Phase::Ready;
-                until = Some(deadline());
-            }
+            until = exchange.awaits_answer().then(deadline);
         }
         let event = match until {
             Some(end) => {
@@ -546,45 +666,19 @@ fn run(
             }
             None => receive.recv().map_err(|_| DISCONNECTED)?,
         };
-        let line = match event {
-            Event::Output(line) => line,
-            Event::SearchChanged => continue,
+        match event {
+            Event::Output(line) => {
+                for command in exchange.receive(&line, &mut lock(analysis)) {
+                    send(command)?;
+                }
+            }
+            Event::SearchChanged => {}
             Event::Disconnected => return Err(DISCONNECTED),
-        };
-        let mut words = line.split_ascii_whitespace().peekable();
-        match (phase, words.next()) {
-            (Phase::Identify, Some("id")) => {
-                if let Some(("name", name)) = identification(&line) {
-                    lock(analysis).name = name;
-                }
-            }
-            (Phase::Identify, Some("uciok")) => {
-                (maximum_lines, supports_chess960) = options.board_controls();
-                for command in options.commands(values) {
-                    send(&command)?;
-                }
-                lock(analysis).maximum_lines = maximum_lines;
-                phase = Phase::Configure;
-            }
-            (Phase::Identify, _) => options.observe(&line),
-            (Phase::Ready, Some("readyok")) | (Phase::Stop, Some("bestmove")) => {
-                phase = Phase::Start;
-            }
-            (Phase::Search(number), Some("bestmove")) => phase = Phase::Finished(number),
-            (Phase::Search(number), Some("info")) => {
-                let mut analysis = lock(analysis);
-                if analysis.search_number == number
-                    && let Ok(report) = &mut analysis.report
-                {
-                    report.update(words, usize::from(line_count.0));
-                }
-            }
-            _ => {}
         }
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Options(BTreeMap<String, EngineOption>);
 
 impl Options {
@@ -596,6 +690,12 @@ impl Options {
                     previous.managed = Some("The engine declared this name more than once.".into());
                 })
                 .or_insert(option);
+        }
+    }
+
+    fn keep_built_in(&self) {
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            BUILT_IN_OPTIONS.get_or_init(|| self.clone().into_list());
         }
     }
 
@@ -616,7 +716,7 @@ impl Options {
             .filter(|option| option.min.is_some_and(|minimum| minimum <= 1))
             .and_then(|option| option.max)
             .unwrap_or(1)
-            .clamp(1, 5);
+            .clamp(1, i32::from(u8::MAX));
         let supports_chess960 = self
             .0
             .get("uci_chess960")
@@ -625,6 +725,38 @@ impl Options {
             LineCount(u8::try_from(maximum).unwrap_or(1)),
             supports_chess960,
         )
+    }
+
+    /// The overrides, and the share for threads and memory without one.
+    fn with_share(
+        &self,
+        mut values: BTreeMap<String, String>,
+        share: Option<Share>,
+    ) -> BTreeMap<String, String> {
+        let suggested = ["threads", "hash"]
+            .into_iter()
+            .filter_map(|name| self.0.get(name))
+            .filter_map(|option| Some((option, option.suggested(share?)?)));
+        for (option, value) in suggested {
+            if !values
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(&option.name))
+            {
+                values.insert(option.name.clone(), value);
+            }
+        }
+        values
+    }
+
+    /// The number that a setting has once these values are sent.
+    fn number(&self, name: &str, values: &BTreeMap<String, String>) -> Option<i32> {
+        let option = self.0.get(name)?;
+        values
+            .iter()
+            .find(|(key, value)| key.eq_ignore_ascii_case(name) && option.accepts(value))
+            .map_or(&option.initial, |(_, value)| value)
+            .parse()
+            .ok()
     }
 
     fn commands(&self, values: &BTreeMap<String, String>) -> Vec<String> {
@@ -698,6 +830,20 @@ impl EngineOption {
             }
             _ => false,
         }
+    }
+
+    /// The value for threads or memory that suits this share. None for other settings, and where
+    /// the program already takes as much or chooses for itself with a zero.
+    #[must_use]
+    pub fn suggested(&self, share: Share) -> Option<String> {
+        let wanted = match self.name.to_ascii_lowercase().as_str() {
+            "threads" => share.threads,
+            "hash" => share.hash,
+            _ => return None,
+        };
+        let initial: i32 = self.initial.parse().ok()?;
+        let value = wanted.min(self.max?).to_string();
+        (initial > 0 && initial < wanted && self.accepts(&value)).then_some(value)
     }
 
     fn parse(line: &str) -> Option<Self> {
@@ -808,6 +954,9 @@ impl EngineOption {
         if name == "multipv" {
             return Some("Choose the number of lines in the analysis pane.");
         }
+        if name == "ucishowwdl" {
+            return Some("Choose Show win probability in the menu of the engine tile.");
+        }
         if name == "ponder" {
             return Some("Pondering is disabled during board analysis.");
         }
@@ -817,9 +966,7 @@ impl EngineOption {
         if mentions(&["variant", "chess960", "fischerandom", "fischerrandom"]) {
             return Some("The board determines the game rules.");
         }
-        if name.starts_with("uci")
-            && !matches!(name.as_str(), "ucilimitstrength" | "ucielo" | "ucishowwdl")
-        {
+        if name.starts_with("uci") && !matches!(name.as_str(), "ucilimitstrength" | "ucielo") {
             return Some("The app manages this UCI setting.");
         }
         if mentions(&[
@@ -842,68 +989,11 @@ impl EngineOption {
     }
 }
 
-impl Report {
-    fn update<'a>(
-        &mut self,
-        mut words: std::iter::Peekable<impl Iterator<Item = &'a str>>,
-        line_count: usize,
-    ) {
-        let mut score = None;
-        let mut rank = 1;
-        let mut bound = false;
-        while let Some(field) = words.next() {
-            match field {
-                "depth" => {
-                    if let Some(depth) = words.peek().and_then(|value| value.parse().ok()) {
-                        self.depth = Some(depth);
-                    }
-                }
-                "nps" => {
-                    if let Some(speed) = words.peek().and_then(|value| value.parse().ok()) {
-                        self.nodes_per_second = Some(speed);
-                    }
-                }
-                "score" => {
-                    let kind = words.next();
-                    let value = words.next().and_then(|value| value.parse().ok());
-                    score = match kind {
-                        Some("cp") => value.map(Score::Centipawns),
-                        Some("mate") => value.map(Score::Mate),
-                        _ => None,
-                    };
-                }
-                "multipv" => {
-                    rank = words
-                        .next()
-                        .and_then(|value| value.parse().ok())
-                        .unwrap_or(0);
-                }
-                "lowerbound" | "upperbound" => bound = true,
-                "string" => break,
-                "pv" => {
-                    if let Some(score) = score
-                        && !bound
-                        && (1..=line_count).contains(&rank)
-                        && words.peek().is_some()
-                    {
-                        self.lines.insert(
-                            rank,
-                            Line {
-                                score,
-                                moves: words.map(str::to_owned).collect(),
-                            },
-                        );
-                    }
-                    break;
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::process::{Command, Stdio};
+
     use super::*;
 
     // On Unix, another test forking as we write its sibling's script can inherit the
@@ -940,7 +1030,7 @@ mod tests {
         }
         events.send(Event::Disconnected).unwrap();
         assert_eq!(
-            run(&analysis, &receive, &write, &BTreeMap::new()),
+            run(&analysis, &receive, &write, BTreeMap::new(), None),
             Err("The engine disconnected.")
         );
         assert_eq!(
@@ -978,7 +1068,7 @@ mod tests {
         let (write, commands) = mpsc::channel();
         let shared = Arc::clone(&analysis);
         let worker =
-            thread::spawn(move || run(&shared, &receive, &write, &BTreeMap::new()).unwrap());
+            thread::spawn(move || run(&shared, &receive, &write, BTreeMap::new(), None).unwrap());
         let mut engine = Engine {
             analysis,
             events: events.clone(),
@@ -1031,6 +1121,46 @@ mod tests {
     }
 
     #[test]
+    fn reads_nodes_and_chances_and_tells_them_for_white() {
+        let mut report = Report::default();
+        let info = "depth 20 multipv 1 score cp 20 wdl 47 945 8 nodes 25310000 nps 1000 pv e2e4";
+        report.update(info.split_ascii_whitespace().peekable(), 1);
+        assert_eq!(report.nodes, Some(25_310_000));
+        let chances = report.lines[&1].chances.unwrap();
+        assert_eq!(chances.for_white(Color::White), "52% (+5 =94 −1)");
+        assert_eq!(chances.for_white(Color::Black), "48% (+1 =94 −5)");
+        let info = "score cp 20 wdl 47 pv e2e4";
+        report.update(info.split_ascii_whitespace().peekable(), 1);
+        assert_eq!(report.lines[&1].chances, None);
+        assert_eq!(report.lines[&1].moves, ["e2e4"]);
+    }
+
+    #[test]
+    fn asks_for_the_chances_and_leaves_an_earlier_setting_out() {
+        let position = Position {
+            command: "position startpos".into(),
+            chess960: false,
+        };
+        let mut analysis = Analysis::new(Path::new("local"), 1, position, LineCount(1));
+        let values = BTreeMap::from([("UCI_ShowWDL".to_owned(), "false".to_owned())]);
+        let mut exchange = Exchange::new(values, None);
+        let option = "option name UCI_ShowWDL type check default false";
+        assert_eq!(
+            exchange.receive(option, &mut analysis),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            exchange.receive("uciok", &mut analysis),
+            ["setoption name UCI_ShowWDL value true"]
+        );
+        let mut exchange = Exchange::new(BTreeMap::new(), None);
+        assert_eq!(
+            exchange.receive("uciok", &mut analysis),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn reads_scored_lines_and_discards_bounds_and_unrequested_ranks() {
         let principal_variation = |info: &str, count| {
             let mut report = Report::default();
@@ -1043,6 +1173,7 @@ mod tests {
                 1,
                 Line {
                     score: Score::Centipawns(34),
+                    chances: None,
                     moves: vec!["e2e4".into(), "e7e5".into()]
                 }
             ))
@@ -1053,6 +1184,7 @@ mod tests {
                 2,
                 Line {
                     score: Score::Mate(-3),
+                    chances: None,
                     moves: vec!["g3g2".into()]
                 }
             ))
@@ -1095,7 +1227,7 @@ mod tests {
         }
         events.send(Event::Disconnected).unwrap();
         assert_eq!(
-            run(&analysis, &receive, &write, &BTreeMap::new()),
+            run(&analysis, &receive, &write, BTreeMap::new(), None),
             Err("The engine disconnected.")
         );
         assert_eq!(
@@ -1146,9 +1278,13 @@ mod tests {
                 revision: 2,
                 name: "unresponsive".into(),
                 depth: None,
+                nodes: None,
                 nodes_per_second: None,
+                threads: None,
+                hash: None,
                 line_count: LineCount(2),
                 maximum_lines: LineCount(5),
+                finished: false,
                 lines: vec![]
             })
         );
@@ -1205,18 +1341,33 @@ while read -r command; do echo readyok; done
 
         let directory = env::temp_dir().join(format!("zobrist-console-{}", process::id()));
         fs::create_dir_all(&directory)?;
+        // The engine has five seconds to answer, and on a busy machine this compiler alone can
+        // take that long.
+        let compiled = process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+$ErrorActionPreference = 'Stop';
+Add-Type -OutputAssembly console.dll -Name ConsoleProbe -MemberDefinition '
+    [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+    [DllImport("kernel32.dll")] public static extern uint GetConsoleProcessList(uint[] ids, uint count);';
+"#,
+            ])
+            .current_dir(&directory)
+            .status()?;
+        assert!(compiled.success());
         let program = directory.join("engine.cmd");
         // Even a headless test runner can pass its console to the engine. Only the
         // batch file and its PowerShell child should share the windowless console.
-        let probe = r#"
+        let probe = r"
 $ErrorActionPreference = 'Stop';
-$console = Add-Type -PassThru -Name ConsoleProbe -MemberDefinition '
-    [DllImport(\"kernel32.dll\")] public static extern IntPtr GetConsoleWindow();
-    [DllImport(\"kernel32.dll\")] public static extern uint GetConsoleProcessList(uint[] ids, uint count);';
+$console = Add-Type -PassThru -Path '%~dp0console.dll';
 $count = $console::GetConsoleProcessList([uint32[]]::new(1), 1);
 if ($console::GetConsoleWindow() -ne [IntPtr]::Zero) { 'id name window' }
 elseif ($count -gt 2) { 'id name inherited' } else { 'id name windowless' }
-"#
+"
         .replace('\n', " ");
         fs::write(
             &program,

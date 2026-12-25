@@ -5,8 +5,6 @@
   flex: 1;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
-  /* No tile buttons stand over the top player row here. */
-  --board-top-room: 0px;
 }
 
 .tiles {
@@ -37,10 +35,84 @@
     grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
     grid-template-rows: minmax(155px, 55fr) minmax(230px, 45fr);
   }
+
+  .tiles[data-panel][data-engine] {
+    grid-template-rows: minmax(155px, 30fr) minmax(150px, 25fr) minmax(
+        230px,
+        45fr
+      );
+  }
+}
+
+.tiles[data-engine] {
+  grid-template-rows: minmax(150px, 2fr) minmax(190px, 2fr) minmax(120px, 1fr);
 }
 
 .boardTile {
   grid-row: 1 / -1;
+}
+
+/* An upright window: the board takes the whole width, or the height that the toolbars and the
+   parts under it leave. A window that is nearly square has a larger board beside the notation. */
+@media (max-aspect-ratio: 5 / 6) {
+  @container analysis (min-width: 640px) {
+    .tiles {
+      --parts-height: 230px;
+      --upright-board-height: min(
+        100cqw +
+        128px,
+        100svh -
+        142px -
+        var(--parts-height)
+      );
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      grid-template-rows: var(--upright-board-height) minmax(
+          var(--parts-height),
+          1fr
+        );
+    }
+
+    .tiles[data-engine] {
+      --parts-height: 268px;
+      grid-template-rows: var(--upright-board-height) minmax(170px, 2fr) minmax(
+          90px,
+          1fr
+        );
+    }
+
+    .tiles[data-panel] {
+      --parts-height: 320px;
+      grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+      grid-template-rows: var(--upright-board-height) minmax(
+          var(--parts-height),
+          1fr
+        );
+    }
+
+    .tiles[data-panel][data-engine] {
+      --parts-height: 328px;
+      grid-template-rows: var(--upright-board-height) minmax(160px, 1fr) minmax(
+          160px,
+          1fr
+        );
+    }
+
+    .boardTile {
+      grid-row: 1;
+      grid-column: 1 / -1;
+    }
+
+    /* The notation stands beside the engine and the comment. */
+    .tiles[data-engine]:not([data-panel]) > .boardTile + .tile {
+      grid-row: 2 / -1;
+    }
+
+    /* The panel stands beside the notation and the engine. */
+    .tiles[data-panel][data-engine] > .tile:last-child {
+      grid-row: 2 / -1;
+      grid-column: 2;
+    }
+  }
 }
 
 /* One column: the board as wide as the host allows, with controls that a finger can press. */
@@ -62,7 +134,63 @@
       );
   }
 
+  .tiles[data-engine] {
+    grid-template-rows: min(100cqw + 128px, 55svh + 144px) 320px 200px 120px;
+  }
+
+  .tiles[data-panel][data-engine] {
+    grid-template-rows: min(100cqw + 128px, 55svh + 144px) 220px 200px minmax(
+        360px,
+        65svh
+      );
+  }
+
   .boardTile {
     grid-row: auto;
+  }
+}
+
+/* A phone held sideways: the host tells how high the board can be, and the board stays in view
+   while the parts beside it scroll. */
+@media (min-aspect-ratio: 8 / 5) and (max-height: 500px) and (pointer: coarse) {
+  .tiles,
+  .tiles[data-panel],
+  .tiles[data-engine],
+  .tiles[data-panel][data-engine] {
+    --player-height: 40px;
+    --player-control-width: 40px;
+    --player-control-compact-width: 40px;
+    --tile-board-margin: 0 var(--tile-content-margin);
+    grid-template-columns:
+      calc(
+        var(--low-board-height) +
+        3 *
+        var(--player-control-width) +
+        var(--tile-gap) +
+        2 *
+        var(--tile-content-margin)
+      )
+      minmax(0, 1fr);
+    grid-template-rows: var(--low-board-height) 120px;
+    min-height: 0;
+  }
+
+  .tiles[data-panel] {
+    grid-template-rows: var(--low-board-height) 360px;
+  }
+
+  .tiles[data-engine] {
+    grid-template-rows: var(--low-board-height) 200px 120px;
+  }
+
+  .tiles[data-panel][data-engine] {
+    grid-template-rows: var(--low-board-height) 200px 360px;
+  }
+
+  .boardTile {
+    position: sticky;
+    top: var(--low-board-top);
+    grid-row: 1 / -1;
+    height: var(--low-board-height);
   }
 }

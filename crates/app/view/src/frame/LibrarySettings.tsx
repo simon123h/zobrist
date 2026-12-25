@@ -30,6 +30,7 @@ export function LibrarySettings({
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const locationsLegend = useId();
+  const dataLegend = useId();
   const importLegend = useId();
   const selected = profiles?.find(
     (profile) => profile.identifier === identifier,
@@ -140,6 +141,28 @@ export function LibrarySettings({
           </fieldset>
         )}
       </fieldset>
+      {location && (
+        <fieldset disabled={busy} aria-labelledby={dataLegend}>
+          <legend id={dataLegend}>App data</legend>
+          <p>
+            Open boards, file lists, earlier states and training progress. To
+            back up, close Zobrist and copy this folder. Your games and
+            databases are in their own folders, so copy those too.
+          </p>
+          <div className={folderPath}>{location.data}</div>
+          <div className={folderRow}>
+            <button
+              type="button"
+              className="actionButton"
+              onClick={() => run("OpenData")}
+            >
+              <FolderSymlink aria-hidden="true" />
+              Open data folder
+            </button>
+          </div>
+          <p>This folder can hold your sign-ins. Keep copies private.</p>
+        </fieldset>
+      )}
       <fieldset disabled={busy || !location} aria-labelledby={importLegend}>
         <legend id={importLegend}>Profile import</legend>
         <p>
@@ -156,7 +179,7 @@ export function LibrarySettings({
           <summary>Import from a previous profile</summary>
           <p>Active profile · {location?.profile}</p>
           <p>
-            Add missing database and PGN references, favorites and saved
+            Add missing database and PGN references, favourites and saved
             searches. Keep current entries on conflict. Programs, boards and
             history stay in their profiles.
           </p>
@@ -220,8 +243,8 @@ export function LibrarySettings({
                   <p>
                     Use the Lichess connection for{" "}
                     <strong>{confirmation}</strong> in this profile? Both
-                    profiles will share this grant. Disconnecting either one
-                    revokes it for both.
+                    profiles will use the same connection. Disconnecting either
+                    one disconnects both.
                   </p>
                   <div className={folderRow}>
                     <button

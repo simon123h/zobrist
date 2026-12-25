@@ -22,4 +22,7 @@ test.each([
   expect(guide).toContain("<kbd>Shift+C</kbd>");
   expect(guide).toContain("<kbd>!</kbd>");
   expect(guide).toContain("<kbd>?</kbd>");
+  expect(guide).toContain("<kbd>=</kbd>");
+  expect(guide).toContain(`<kbd>${primary}+A</kbd>`);
+  expect(guide).toContain(`<kbd>${primary}+Shift+A</kbd>`);
 });

@@ -3,19 +3,24 @@
 //! repairs the checksums, because the reader stops at the first wrong one.
 #![no_main]
 
+use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::fmt::Debug;
 use std::fs;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::slice;
+use std::sync::atomic::AtomicBool;
 
 use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
-use shakmaty::{Chess, Move as ChessMove, Outcome};
+use shakmaty::{Board, Chess, Color, Move as ChessMove, Outcome, Position as _, Role};
 use zobrist_core::game::{Game, GameBuilder, Move, Tag};
 use zobrist_fuzz::{Collection, random, scratch, within_memory, write};
 use zobrist_store::{
-    Database, DatabaseWriter, GameColumn, GameQuery, PgnBatch, append_database_game,
+    AnnotationKind, AnnotationQuery, Database, DatabaseWriter, GameColumn, GameKey, GameQuery,
+    GameSet, HeaderRanges, MaterialQuery, NameColumn, NameKind, NameQuery, OpenError, PgnBatch,
+    PgnGameRow, PlacementQuery, RatedPlayers, SideMaterial, append_database_game,
+    replace_database_game,
 };
 
 /// The store writes an index for this many games.
@@ -59,6 +64,131 @@ fn answers(sources: &[Database], targets: &[Chess]) -> impl Debug + PartialEq + 
         }
     }
     answers
+}
+
+/// How many pieces of each kind this side has on the board.
+fn material(board: &Board, side: Color) -> SideMaterial {
+    let count = |role| {
+        let count = (board.by_role(role) & board.by_color(side)).count();
+        count..=count
+    };
+    SideMaterial {
+        queens: count(Role::Queen),
+        rooks: count(Role::Rook),
+        bishops: count(Role::Bishop),
+        knights: count(Role::Knight),
+        pawns: count(Role::Pawn),
+    }
+}
+
+/// Compares the games that a search found with a reading of every game.
+fn check_found(
+    found: Result<impl AsRef<GameSet>, OpenError>,
+    games: &[Game],
+    whole: bool,
+    matches: impl Fn(&Game) -> bool,
+) {
+    if !whole {
+        return;
+    }
+    let found = found.expect("an answer from sound games");
+    for (number, game) in (1..).zip(games) {
+        assert_eq!(found.as_ref().contains(number), matches(game));
+    }
+}
+
+/// Asks what only the moves and annotations of the games answer.
+fn check_searches(database: &Database, games: &[Game], targets: &[Chess], whole: bool) {
+    let reaches = |game: &Game, wanted: &dyn Fn(&Board) -> bool| {
+        wanted(game.start_position().board())
+            || game
+                .steps()
+                .any(|step| wanted(step.position_after().board()))
+    };
+    for target in targets {
+        let board = target.board();
+        let placement = PlacementQuery {
+            pieces: board.clone(),
+            exact: true,
+            reversed: false,
+        };
+        let found = database.games_with_placement(&placement, |_| true);
+        check_found(found, games, whole, |game| {
+            reaches(game, &|reached| reached == board)
+        });
+        let sides = Color::ALL.map(|side| material(board, side));
+        let [white, black] = sides.clone();
+        let query = MaterialQuery {
+            white,
+            black,
+            bishops: None,
+            reversed: false,
+            positions: NonZeroUsize::MIN,
+        };
+        let found = database.games_with_material(&query, |_| true);
+        check_found(found, games, whole, |game| {
+            reaches(game, &|reached| {
+                Color::ALL.map(|side| material(reached, side)) == sides
+            })
+        });
+    }
+    let varied = AnnotationQuery {
+        kinds: vec![AnnotationKind::Variation],
+        ..AnnotationQuery::default()
+    };
+    let found = database.annotated_games(&varied, |_| true);
+    check_found(found, games, whole, |game| {
+        game.steps()
+            .any(|step| !step.node().variations().is_empty())
+    });
+    let commented = AnnotationQuery {
+        text: "a".to_owned(),
+        kinds: vec![AnnotationKind::Comment, AnnotationKind::Shape],
+        ..AnnotationQuery::default()
+    };
+    let found = database.annotated_games(&commented, |_| true);
+    assert!(found.is_ok() || !whole);
+}
+
+/// The lists that count the names and openings of the games.
+fn lists(database: &mut Database, games: &[Game]) -> Vec<Option<String>> {
+    let everyone = |_: &PgnGameRow| true;
+    let mut lists = Vec::new();
+    for kind in [NameKind::Player, NameKind::Event] {
+        for sort in [
+            NameColumn::Name,
+            NameColumn::Score,
+            NameColumn::Elo,
+            NameColumn::Years,
+        ] {
+            let query = NameQuery {
+                kind,
+                find: String::new(),
+                sort,
+                descending: sort == NameColumn::Elo,
+            };
+            let names = database.names(&query, NonZeroUsize::MIN, everyone);
+            lists.push(names.ok().map(|names| format!("{names:?}")));
+        }
+    }
+    let rated = GameQuery {
+        ranges: HeaderRanges {
+            ratings: Some((RatedPlayers::Both, 1000..=3000)),
+            codes: Some(0..=u16::MAX),
+        },
+        sort: GameColumn::Event,
+        ..GameQuery::default()
+    };
+    let rows = database.query(&rated, None);
+    lists.push(rows.ok().map(|rows| format!("{rows:?}")));
+    let players = games.iter().take(2).filter_map(|game| game.tag("White"));
+    for player in players {
+        let prepared = database.preparation(player, everyone);
+        lists.push(prepared.ok().map(|prepared| format!("{prepared:?}")));
+    }
+    let novelties = database.novelties(&games[..games.len().min(2)], &AtomicBool::new(false));
+    lists.push(novelties.ok().map(|novelties| format!("{novelties:?}")));
+    lists
 }
 
 /// A game with a tag that most collections hold already, and one that none of them does.
@@ -114,14 +244,26 @@ fn check_additions(path: &Path, bytes: &[u8], games: &[Game]) {
     let identity = collection.file_identity().expect("the identity of a file");
     let mut batch = PgnBatch::new().expect("a batch");
     batch.push_game(&pending()).expect("a sound game");
-    let key = |game: &Game| game.tag("Note").map(str::to_owned);
-    if games.iter().any(|game| key(game) == key(&pending())) {
+    let key = GameKey(&[("Note", |value| Some(Cow::Borrowed(value)))]);
+    if games.iter().any(|game| key.of(game) == key.of(&pending())) {
         longer.pop();
     }
     batch
         .add_new_to_database(path, Some(identity), key, |_| Ok(()))
         .expect("a whole collection takes a batch");
     assert_eq!(read_all(path), longer);
+
+    write(path, bytes);
+    let Some((first, rest)) = games.split_first() else {
+        return;
+    };
+    let number = NonZeroU64::MIN;
+    if *first != pending() {
+        assert!(replace_database_game(path, number, first, &pending()).is_err());
+        assert_eq!(read_all(path), games);
+    }
+    replace_database_game(path, number, &pending(), first).expect("a game takes another's place");
+    assert_eq!(read_all(path), [&[pending()], rest].concat());
 }
 
 /// Adds a game to a collection that holds a game which cannot be read.
@@ -179,11 +321,13 @@ fn check_index(directory: &Path, games: &[Game], targets: &[Chess], line: &[(Che
         format!("{rows:?}")
     });
     assert_eq!(indexed, scanned);
+    let [indexed, scanned] = pair.each_mut().map(|database| lists(database, games));
+    assert_eq!(indexed, scanned);
 }
 
 fn sorted() -> GameQuery {
     GameQuery {
-        player: Some("a".to_owned()),
+        players: vec!["a".to_owned()],
         sort: GameColumn::White,
         descending: true,
         ..GameQuery::default()
@@ -208,6 +352,10 @@ fn check(bytes: &[u8], directory: &Path) {
     answers(slice::from_ref(&database), &targets);
     answers(&open_twice(&path), &targets);
     check_numbers(&mut database, &games, whole);
+    check_searches(&database, &games, &targets, whole);
+    let lists = lists(&mut database, &games);
+    assert!(!whole || lists.iter().all(Option::is_some));
+    assert!(database.repertoire_lines(&targets).is_ok() || !whole);
     let line: Vec<_> = games
         .iter()
         .take(2)

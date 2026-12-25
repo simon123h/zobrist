@@ -1,0 +1,17 @@
+.line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--files-toolbar-gap);
+  padding: var(--refused-save-padding);
+  font-size: var(--refused-save-size);
+}
+
+.line > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.refusal {
+  color: var(--refusal-color);
+}

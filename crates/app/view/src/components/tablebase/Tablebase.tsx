@@ -1,88 +1,120 @@
 import { useState } from "react";
-import type { GamePicture } from "../../generated/GamePicture";
-import type { TablebaseAnswer } from "../../generated/TablebaseAnswer";
-import { ask } from "../../ipc";
+import type { Game } from "../../component";
+import { errorText } from "../../ipc";
+import { askLichess, useAskingLichess, useTablebase } from "./followTablebase";
 import styles from "./Tablebase.module.css";
 
-const { panel, controls, refusal, summary, moveList } = styles;
+const { panel, controls, refusal, summary, moveList, win, loss } = styles;
 
-export function Tablebase({
-  game,
-  picture,
-}: {
-  game: number;
-  picture: GamePicture;
-}) {
-  const [state, setState] = useState<
-    TablebaseAnswer | { type: "Idle" | "Pending" }
-  >({ type: "Idle" });
+const disclosure =
+  "Sends each position with up to 7 pieces to the Lichess endgame tablebase until you stop it.";
+
+function tone(outcome: string) {
+  return outcome === "Win" ? win : outcome === "Loss" ? loss : undefined;
+}
+
+export function Tablebase({ game }: { game: Game }) {
+  const { picture } = game;
+  const { revision, tablebaseUnavailableReason: unavailable } = picture;
+  const asking = useAskingLichess();
+  const { answer, retry } = useTablebase(
+    game.id,
+    revision,
+    unavailable === null,
+    asking,
+  );
+  const fromFiles = answer?.type === "Evaluated" && answer.source === "Files";
+  const [failed, setFailed] = useState<{ revision: number; reason: string }>();
   const side = picture.turn === "black" ? "Black" : "White";
-
-  async function lookup() {
-    setState({ type: "Pending" });
-    try {
-      const { answer } = await ask({
-        type: "LookupTablebase",
-        game,
-        revision: picture.revision,
-      });
-      setState(answer);
-    } catch {
-      setState({
-        type: "Refused",
-        reason: "Lichess tablebase is unavailable. Try again.",
-      });
-    }
-  }
 
   return (
     <section aria-label="Lichess endgame tablebase" className={panel}>
       <div className={controls}>
-        <button
-          type="button"
-          disabled={
-            picture.tablebaseUnavailableReason !== null ||
-            state.type === "Pending"
-          }
-          aria-describedby="tablebase-disclosure"
-          onClick={lookup}
-        >
-          Ask Lichess
-        </button>
-        <span id="tablebase-disclosure">
-          {picture.tablebaseUnavailableReason ??
-            "Sends this position to the Lichess endgame tablebase."}
-        </span>
+        {(asking || !fromFiles) && (
+          <button
+            type="button"
+            title={asking ? undefined : disclosure}
+            onClick={() => askLichess(!asking)}
+          >
+            {!asking
+              ? "Ask Lichess"
+              : fromFiles
+                ? "Stop asking Lichess"
+                : "Stop"}
+          </button>
+        )}
+        {answer?.type === "Evaluated" ? (
+          <strong role="status" className={summary}>
+            {side} to move: {answer.outcome}
+            {answer.distance && ` · ${answer.distance}`}
+            {fromFiles && <small> · Your tablebase files</small>}
+          </strong>
+        ) : (
+          <span>
+            {asking
+              ? (unavailable ??
+                (answer ? null : "Asking the Lichess endgame tablebase…"))
+              : disclosure}
+          </span>
+        )}
       </div>
-      {state.type === "Refused" && (
+      {answer?.type === "Refused" && (
         <p role="alert" className={refusal}>
-          {state.reason}
+          {answer.reason}{" "}
+          <button type="button" onClick={retry}>
+            Try again
+          </button>
         </p>
       )}
-      {state.type === "Evaluated" && (
-        <>
-          <p role="status" className={summary}>
-            {side} to move: {state.outcome}
-          </p>
-          <div className={moveList}>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Move</th>
-                  <th scope="col">Outcome for {side}</th>
+      {failed?.revision === revision && (
+        <p role="alert" className={refusal}>
+          {failed.reason}
+        </p>
+      )}
+      {answer?.type === "Evaluated" && (
+        <div className={moveList}>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Move</th>
+                <th scope="col">Outcome for {side}</th>
+                <th
+                  scope="col"
+                  title="Moves to mate. DTZ counts the half-moves to the next capture or pawn move."
+                >
+                  Distance
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {answer.moves.map(({ san, play, outcome, distance }) => (
+                <tr key={san}>
+                  <td>
+                    <button
+                      type="button"
+                      aria-label={`Play ${san}`}
+                      onClick={() => {
+                        setFailed(undefined);
+                        void game
+                          .edit({ type: "PlayMove", revision, ...play })
+                          .catch((reason) =>
+                            setFailed({
+                              revision,
+                              reason: errorText(reason),
+                            }),
+                          );
+                      }}
+                    >
+                      {san}
+                    </button>
+                  </td>
+                  <td className={tone(outcome)}>{outcome}</td>
+                  <td>{distance}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {state.moves.map(({ san, outcome }) => (
-                  <tr key={san}>
-                    <td>{san}</td>
-                    <td>{outcome}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </section>
   );

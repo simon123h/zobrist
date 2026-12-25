@@ -5,7 +5,10 @@ import { BoardMenus } from "./BoardMenus";
 import { BoardPage, type Tiles } from "./BoardPage";
 import type { Tab } from "./tabs";
 
-vi.mock("./BoardSettings", () => ({}));
+vi.mock("./BoardSettings", () => ({
+  useHighlightedRepertoire: () => false,
+  useRatedMoves: () => "none",
+}));
 vi.mock("../ipc", async (original) => ({
   ...(await original<typeof import("../ipc")>()),
   ask: vi.fn(),
@@ -37,8 +40,10 @@ const tab: Tab = {
   picture: {
     place: [0],
     tags: [{ name: "White", value: "Ada" }],
+    notation: [],
+    legalMoves: [],
     fen: "8/8/8/8/8/8/4k3/7K w - - 0 1",
-  } as Tab["picture"],
+  } as Partial<Tab["picture"]> as Tab["picture"],
   bottomSide: "white",
   gameData: "closed",
   sequence: { position: 25, total: 99, open: vi.fn() },
@@ -78,9 +83,9 @@ function render(current = tab, layer: Tiles["layer"] = () => null) {
         view: [],
         layout: [],
         layer,
-        comparing: false,
         restore: undefined,
-        analysis: { targets: [], add: undefined },
+        showEvaluation: undefined,
+        analysis: { targets: [], add: undefined, close: vi.fn() },
         databases: {
           comparisonTarget: undefined,
           showComparison: undefined,

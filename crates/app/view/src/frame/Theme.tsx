@@ -67,9 +67,12 @@ const parts = [
 
 const themeKey = "zobrist.theme";
 const customKey = "zobrist.custom-theme";
+type Choice = "system" | Preset | Custom;
 /** While Custom is checked, the chosen theme is the saved one itself. */
-type State = { chosen: Preset | Custom; saved?: Custom; draft?: Draft };
+type State = { chosen: Choice; saved?: Custom; draft?: Draft };
 let state: State = { chosen: "dark" };
+/** Whether the system asks for light colours. Only a window that offers System has it. */
+let light: MediaQueryList | undefined;
 const listeners = new Set<() => void>();
 
 function subscribe(notify: () => void) {
@@ -83,8 +86,13 @@ function currentState() {
   return state;
 }
 
+function resolve<Chosen extends Choice>(chosen: Chosen) {
+  if (chosen !== "system") return chosen as Exclude<Chosen, "system">;
+  return light?.matches ? "light" : "dark";
+}
+
 function paint() {
-  const shown = state.draft ?? state.chosen;
+  const shown = state.draft ?? resolve(state.chosen);
   const root = document.documentElement;
   if (typeof shown === "string") {
     root.setAttribute("data-theme", shown);
@@ -200,18 +208,24 @@ function savedCustom(): Custom | undefined {
   }
 }
 
-function savedTheme(saved: Custom | undefined): Preset | Custom {
+function savedTheme(saved: Custom | undefined): Choice {
+  const first = light ? "system" : "dark";
   try {
     const chosen = window.localStorage.getItem(themeKey);
     if (chosen === "custom" && saved) return saved;
-    return isPreset(chosen) ? chosen : "dark";
+    return isPreset(chosen) ? chosen : first;
   } catch {
-    return "dark";
+    return first;
   }
 }
 
-/** The desktop entry calls this before the first render, so the window never shows another theme first. */
-export function startTheme() {
+/** The entry calls this before the first render, so the window never shows another theme first.
+    A window that follows the system also offers System and starts with it instead of Dark. */
+export function startTheme({ followSystem = false } = {}) {
+  light = followSystem
+    ? window.matchMedia("(prefers-color-scheme: light)")
+    : undefined;
+  light?.addEventListener("change", () => update({ ...state }));
   const saved = savedCustom();
   const chosen = savedTheme(saved);
   state = saved ? { chosen, saved } : { chosen };
@@ -220,20 +234,23 @@ export function startTheme() {
 
 function store(entries: [string, string][]) {
   try {
-    for (const [key, value] of entries) window.localStorage.setItem(key, value);
+    for (const [key, value] of entries)
+      if (value === "system") window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, value);
   } catch {
     // When storage is unavailable the theme lasts for this session.
   }
 }
 
-function chooseTheme(chosen: Preset | Custom) {
+function chooseTheme(chosen: Choice) {
   update({ ...state, chosen });
   store([[themeKey, typeof chosen === "string" ? chosen : "custom"]]);
 }
 
 function startEditing(owner: string) {
-  const { chosen, draft } = state;
+  const { draft } = state;
   if (draft) return;
+  const chosen = resolve(state.chosen);
   const start =
     typeof chosen === "string"
       ? { base: chosen, colours: themes[chosen].colours }
@@ -302,7 +319,7 @@ export function ThemeSettings() {
       <fieldset aria-labelledby={legend}>
         <legend id={legend}>App colours</legend>
         <div className={themeChoices}>
-          {presets.map((id) => (
+          {(light ? (["system", ...presets] as const) : presets).map((id) => (
             <label key={id} className={choice}>
               <input
                 type="radio"
@@ -311,8 +328,8 @@ export function ThemeSettings() {
                 checked={chosen === id}
                 onChange={() => chooseTheme(id)}
               />
-              <span className={themeSample} data-theme={id} />
-              {themes[id].label}
+              <span className={themeSample} data-theme={resolve(id)} />
+              {id === "system" ? "System" : themes[id].label}
               <Check aria-hidden="true" />
             </label>
           ))}
@@ -447,7 +464,7 @@ export function ThemeSettings() {
               </button>
               <button
                 type="button"
-                className="actionButton"
+                className="actionButton mainButton"
                 disabled={!result?.colours}
                 onClick={() => {
                   saveDraft();

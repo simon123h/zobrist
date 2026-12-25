@@ -17,8 +17,10 @@ import { expect } from "@wdio/globals";
 import { visitPage } from "./desktop-session";
 import { answerNextPicker } from "./file-picker";
 import { exportOrigin, exportPaths, replyWith, signInAs } from "./game-export";
-import { expectSelectedCollection, showFiles } from "./library";
+import { expectSelectedCollection, showFiles, showImport } from "./library";
+import { nativeClick } from "./native-pointer";
 import { removeFolder } from "./remove-folder";
+import { choose } from "./tiles";
 
 const pictures = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
@@ -29,10 +31,14 @@ const env = () => ({ ZOBRIST_TEST_EXPORT_PORT: exportOrigin().port });
 const directory = (work: string) => join(work, "data", identifier);
 const addresses = (work: string) => join(directory(work), "browser-addresses");
 
-async function openBrowser(app: WebdriverIO.Browser, work: string) {
+async function openBrowser(
+  app: WebdriverIO.Browser,
+  work: string,
+  button = "Connect",
+) {
   const file = addresses(work);
   const previous = existsSync(file) ? readFileSync(file, "utf8") : "";
-  const connect = app.$("button=Connect");
+  const connect = app.$(`button=${button}`);
   await expect(connect).toBeEnabled();
   await connect.click();
   await expect(app.$("main:not([hidden])")).toHaveText(
@@ -82,7 +88,6 @@ describe("connecting a Lichess account", () => {
         // Lichess names the player itself, so no name is typed here.
         await expect(providers.$("button=Connect")).toBeDisplayed();
         await expect(providers.$$("input")).toBeElementsArrayOfSize(0);
-        await expect(app.$("main summary")).not.toExist();
         expect(
           await providers.$$("button").map((button) => button.getText()),
         ).toEqual(["Connect"]);
@@ -135,9 +140,9 @@ describe("connecting a Lichess account", () => {
         expect(page.includes(state) || page.includes("fixture-code")).toBe(
           false,
         );
-        await expect(app.$("main summary")).toHaveText(
-          expect.stringContaining("Connected as RookExample"),
-        );
+        await expect(
+          app.$('section[aria-labelledby="chess-accounts"]'),
+        ).toHaveText(expect.stringContaining("Connected as RookExample"));
         const answers: unknown = await app.execute(
           "return JSON.stringify(window.accountAnswers)",
         );
@@ -198,14 +203,13 @@ describe("connecting a Lichess account", () => {
       work,
       "User",
       async (app) => {
-        const row = app.$("main summary");
+        const row = app.$('section[aria-labelledby="chess-accounts"]');
         await expect(row).toHaveText(
           expect.stringContaining("Connected as RookExample"),
         );
         expect(isDeepStrictEqual(await records(), [exchange, account])).toBe(
           true,
         );
-        await row.click();
         await app.$("button=Disconnect").click();
         await expect(app.$("button=Connect")).toBeDisplayed();
       },
@@ -225,8 +229,76 @@ describe("connecting a Lichess account", () => {
     );
   });
 
+  it("signs in from the tile of the opening explorer and shows the moves at once", async () => {
+    await replyWith(404);
+    await visitPage(
+      work,
+      "Files",
+      async (app) => {
+        await app.setWindowSize(1280, 800);
+        await app.$("header").$("aria/New board").click();
+        await choose("Cloud options", "Lichess Masters", app);
+        const pane = app.$(
+          'main:not([hidden]) section[aria-label="Lichess Masters"]',
+        );
+        const signIn = pane.$("button=Sign in with Lichess");
+        await expect(signIn).toBeDisplayed();
+        await expect(pane.$("button=Retry")).not.toExist();
+
+        await openBrowser(app, work, "Sign in with Lichess");
+        await pane.$("button=Cancel").click();
+        await expect(signIn).toBeEnabled();
+
+        const url = await openBrowser(app, work, "Sign in with Lichess");
+        expect(await exportPaths()).toEqual([]);
+        await fetch(
+          `${url.searchParams.get("redirect_uri")}?code=fixture-code&state=${url.searchParams.get("state")}`,
+        );
+        await expect(pane.$('button[aria-label="Play e4"]')).toBeDisplayed();
+        expect(await exportPaths()).toHaveLength(1);
+        await app.$("nav").$("aria/User").click();
+        await expect(
+          app.$('main:not([hidden]) section[aria-labelledby="chess-accounts"]'),
+        ).toHaveText(expect.stringContaining("Connected as RookExample"));
+      },
+      env(),
+    );
+  });
+
+  it("leads from the explorer to User when Lichess refuses the saved connection", async () => {
+    await replyWith(404);
+    mkdirSync(directory(work), { recursive: true });
+    writeFileSync(
+      join(directory(work), "accounts.json"),
+      '{"lichess":{"id":"rookexample","username":"RookExample","token":"withdrawn"}}',
+    );
+    await visitPage(
+      work,
+      "Files",
+      async (app) => {
+        await app.setWindowSize(1280, 800);
+        await app.$("header").$("aria/New board").click();
+        await choose("Cloud options", "Lichess Masters", app);
+        const pane = app.$(
+          'main:not([hidden]) section[aria-label="Lichess Masters"]',
+        );
+        // The driver's own click focuses the button afterwards, which brings the board back.
+        await nativeClick(app, pane.$("button=Open User"));
+        await app.$("main:not([hidden])").$("button=Disconnect").click();
+        const url = await openBrowser(app, work);
+        await fetch(
+          `${url.searchParams.get("redirect_uri")}?code=fixture-code&state=${url.searchParams.get("state")}`,
+        );
+        await app.$("header [data-board-tab]").click();
+        await expect(pane.$('button[aria-label="Play e4"]')).toBeDisplayed();
+      },
+      env(),
+    );
+  });
+
   it("imports a study on request and keeps its chapters after disconnect", async () => {
-    const destination = join(work, "Blitz.zobrist");
+    // Without a library folder a test build saves beside its own data.
+    const saved = join(directory(work), "Databases", "My blitz games.zobrist");
     const studies = 'section[aria-label="My Lichess Studies"]';
     const list = "/api/study/by/RookExample";
     await replyWith(
@@ -234,6 +306,7 @@ describe("connecting a Lichess account", () => {
       `[Event "Practice"]
 [StudyName "My blitz games"]
 [ChapterName "First"]
+[ChapterURL "https://lichess.org/study/Study002/Chapter1"]
 [White "Ada"]
 [Black "Ben"]
 [Result "*"]
@@ -243,6 +316,7 @@ describe("connecting a Lichess account", () => {
 [Event "Practice"]
 [StudyName "My blitz games"]
 [ChapterName "Second"]
+[ChapterURL "https://lichess.org/study/Study002/Chapter2"]
 [White "Cara"]
 [Black "Dan"]
 [Result "*"]
@@ -254,28 +328,44 @@ describe("connecting a Lichess account", () => {
       "User",
       async (app) => {
         const url = await openBrowser(app, work);
-        await showFiles(app);
-        await expect(app.$(studies)).not.toExist();
+        await showImport(app, "Lichess");
+        await expect(app.$(studies)).toHaveText(
+          expect.stringContaining("Connect your Lichess account in User"),
+        );
         await fetch(
           `${url.searchParams.get("redirect_uri")}?code=fixture-code&state=${url.searchParams.get("state")}`,
         );
         const group = app.$(studies);
-        await expect(group).toBeDisplayed();
-        expect(await exportPaths()).toEqual([]);
-        await group.$("h2 button").click();
         const choose = group.$('button[aria-label="Import My blitz games"]');
         await expect(choose).toBeEnabled();
         await expect(group).toHaveText(expect.stringContaining("Endgames"));
         await answerNextPicker("PickNewDatabasePath", null, app);
-        await choose.click();
+        await group
+          .$('button[aria-label="Choose a place for My blitz games"]')
+          .click();
         await app.waitUntil(() =>
           app.execute<boolean, []>("return Boolean(window.pickerRequest)"),
         );
         expect(await exportPaths()).toEqual([list]);
-        await answerNextPicker("PickNewDatabasePath", destination, app);
         await expect(choose).toBeEnabled();
         await choose.click();
-        await expectSelectedCollection(app, destination);
+        await expect(group.$("bdi")).toHaveText(saved);
+        await expect(group).toHaveText(
+          expect.stringContaining("Imported 2 games from “My blitz games”."),
+        );
+        // The study is in the library now, and no other one is.
+        await expect(group).toHaveText(
+          expect.stringContaining("In your library"),
+        );
+        await expect(choose).not.toExist();
+        await expect(
+          group.$('button[aria-label="Import My blitz games again"]'),
+        ).toBeEnabled();
+        await expect(
+          group.$$('button[aria-label^="Open "]'),
+        ).toBeElementsArrayOfSize(1);
+        await group.$('button[aria-label="Open My blitz games"]').click();
+        await expectSelectedCollection(app, saved);
         const main = app.$("main:not([hidden])");
         await expect(main.$("td=Ada")).toBeDisplayed();
         await expect(main.$("td=Cara")).toBeDisplayed();
@@ -290,11 +380,10 @@ describe("connecting a Lichess account", () => {
         const [first, second] = await users;
         if (!first || !second) throw new Error("Missing User tab");
         await second.click();
-        await expect(app.$("main:not([hidden]) summary")).toHaveText(
-          expect.stringContaining("Connected as RookExample"),
-        );
+        await expect(
+          app.$('main:not([hidden]) section[aria-labelledby="chess-accounts"]'),
+        ).toHaveText(expect.stringContaining("Connected as RookExample"));
         await first.click();
-        await app.$("main:not([hidden]) summary").click();
         await app.$("main:not([hidden])").$("button=Disconnect").click();
         await expect(
           app.$("main:not([hidden])").$("button=Connect"),
@@ -305,9 +394,10 @@ describe("connecting a Lichess account", () => {
         ).toBeDisplayed();
         await showFiles(app);
         await expect(app.$('section[aria-label="General"]')).toHaveText(
-          expect.stringContaining("Blitz"),
+          expect.stringContaining("My blitz games"),
         );
-        await expect(app.$(studies)).not.toExist();
+        await showImport(app, "Lichess");
+        await expect(app.$(studies).$("button=Open User")).toBeDisplayed();
         expect(await exportPaths()).toEqual([
           list,
           "/api/study/Study002.pgn?orientation=true",
@@ -342,10 +432,10 @@ describe("connecting a Lichess account", () => {
           await fetch(
             `${url.searchParams.get("redirect_uri")}?code=fixture-code&state=${url.searchParams.get("state")}`,
           );
-          await expect(app.$("main summary")).toHaveText(
-            expect.stringContaining("Connected as BishopExample"),
-          );
-          await showFiles(app);
+          await expect(
+            app.$('section[aria-labelledby="chess-accounts"]'),
+          ).toHaveText(expect.stringContaining("Connected as BishopExample"));
+          await showImport(app, "Lichess");
           const main = app.$("main:not([hidden])");
           const group = main.$('section[aria-label="My Lichess Studies"]');
           const imports = () =>
@@ -354,20 +444,16 @@ describe("connecting a Lichess account", () => {
               .map((button) => button.getAttribute("aria-label"));
           const count = group.$("h2 span");
           const title = group.$('input[aria-label="Search Lichess studies"]');
-          const shortList = [
-            ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(
-              (row) => `Import Training ${row}`,
-            ),
-            "Import Rook endings (Shelf010)",
-          ];
-          await group.$("h2 button").click();
-          await expect(count).toHaveText("200");
-          expect(await imports()).toEqual(shortList);
-          await expect(group).toHaveText(
-            expect.stringContaining(
-              "Showing 10 of 200 studies. Search titles to find the others.",
-            ),
+          const last = group.$(
+            'button[aria-label="Import Zwischenzug puzzles"]',
           );
+          await expect(count).toHaveText("200");
+          expect(await imports()).toHaveLength(200);
+          await expect(last).not.toBeDisplayed({ withinViewport: true });
+          await last.scrollIntoView();
+          await expect(last).toBeDisplayed({ withinViewport: true });
+          // The search stays in reach above a long list.
+          await expect(title).toBeDisplayed({ withinViewport: true });
 
           await title.setValue("ROOK endings");
           await expect(count).toHaveText("2");
@@ -382,26 +468,9 @@ describe("connecting a Lichess account", () => {
           );
           expect(await imports()).toEqual([]);
 
-          const files = main.$('button[aria-label="Search files"]');
-          await files.click();
-          await main
-            .$('input[aria-label="Search files"]')
-            .setValue("training 1");
-          await title.setValue("9");
-          await expect(count).toHaveText("20");
-          expect(await imports()).toEqual(
-            [
-              19, 109, 119, 129, 139, 149, 159, 169, 179, 189, 190, 191, 192,
-              193, 194, 195, 196, 197, 198, 199,
-            ].map((row) => `Import Training ${row}`),
-          );
           await title.clearValue();
-          await files.click();
-          await expect(
-            main.$('input[aria-label="Search files"]'),
-          ).not.toExist();
           await expect(count).toHaveText("200");
-          expect(await imports()).toEqual(shortList);
+          expect(await imports()).toHaveLength(200);
 
           await app.setWindowSize(420, 720);
           const refresh = group.$("aria/Refresh Lichess studies");
@@ -420,14 +489,20 @@ describe("connecting a Lichess account", () => {
 
           await title.setValue("zWISCHENZUG");
           const choose = group.$(
-            'button[aria-label="Import Zwischenzug puzzles"]',
+            'button[aria-label="Choose a place for Zwischenzug puzzles"]',
           );
           await expect(count).toHaveText("1");
           expect(await imports()).toEqual(["Import Zwischenzug puzzles"]);
           expect(await exportPaths()).toEqual([list]);
           await answerNextPicker("PickNewDatabasePath", destination, app);
           await choose.click();
+          await expect(group.$("bdi")).toHaveText(destination);
+          await group.$("button=Open database").click();
           await expectSelectedCollection(app, destination);
+          expect(await app.execute("return window.pickerRequest")).toEqual({
+            type: "PickNewDatabasePath",
+            name: "Zwischenzug puzzles",
+          });
           const collection = app.$("main:not([hidden])");
           await expect(collection.$("td=Eve")).toBeDisplayed();
           expect(await exportPaths()).toEqual([
@@ -451,16 +526,13 @@ describe("connecting a Lichess account", () => {
         await fetch(
           `${url.searchParams.get("redirect_uri")}?code=fixture-code&state=${url.searchParams.get("state")}`,
         );
-        const summary = app.$("main summary");
-        await summary.click();
+        const accounts = app.$('section[aria-labelledby="chess-accounts"]');
         mkdirSync(join(directory(work), "accounts.tmp"));
         await app.$("button=Disconnect").click();
-        await expect(summary).toHaveText(
+        await expect(accounts).toHaveText(
           expect.stringContaining("Connected as RookExample"),
         );
-        const alert = app.$(
-          'section[aria-labelledby="chess-accounts"] [role="alert"]',
-        );
+        const alert = accounts.$('[role="alert"]');
         await expect(alert).toBeDisplayed();
         await expect(alert).toHaveText("Is a directory (os error 21)");
       },
@@ -504,9 +576,9 @@ describe("connecting a Lichess account", () => {
         expect(await (await callback).text()).toBe(
           "Connected. You can close this tab.",
         );
-        await expect(app.$("main summary")).toHaveText(
-          expect.stringContaining("Connected as RookExample"),
-        );
+        await expect(
+          app.$('section[aria-labelledby="chess-accounts"]'),
+        ).toHaveText(expect.stringContaining("Connected as RookExample"));
       },
       env(),
     );
@@ -687,15 +759,14 @@ describe("connecting a Lichess account", () => {
         await fetch(
           `${third.searchParams.get("redirect_uri")}?code=fixture-code&state=${third.searchParams.get("state")}`,
         );
-        await expect(app.$("main summary")).toHaveText(
-          expect.stringContaining("Connected as RookExample"),
-        );
+        await expect(
+          app.$('section[aria-labelledby="chess-accounts"]'),
+        ).toHaveText(expect.stringContaining("Connected as RookExample"));
         expect(readFileSync(accounts, "utf8").includes("lichessUsername")).toBe(
           false,
         );
         expect(statSync(accounts).mode & 0o777).toBe(0o600);
         expect(existsSync(staged)).toBe(false);
-        await app.$("main summary").click();
         await app.$("button=Disconnect").click();
         await expect(app.$("button=Connect")).toBeDisplayed();
         await expect(app.$("main:not([hidden])")).toHaveText(

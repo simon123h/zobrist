@@ -52,6 +52,7 @@ vi.mock("../ipc", () => ({
     type: "RestoreBoards",
     boards: [],
     selected: null,
+    link: null,
   }),
   prepareToClose: vi.fn(),
   finishRequests: vi.fn(),
@@ -96,7 +97,7 @@ test("the first Files view can split without another tab and keeps its sidebar w
       );
       if (!isValidElement<Header>(header)) throw new Error("Missing tab strip");
       expect(header.props.splitAction.disabled).toBe(false);
-      expect(header.props.iconBarOpen).toBe(true);
+      expect(header.props.iconBarOpen).toBe(false);
       if (pair) {
         const area = children.at(-1);
         if (!isValidElement<{ style: { gridTemplateRows: string } }>(area))
@@ -125,7 +126,6 @@ test("the tab strip is the top row and takes the commands of the Application men
       onOpenTab: () => void;
       onOpenFiles: () => void;
       onToggleIconBar: () => void;
-      iconBarOpen: boolean;
       splitAction: { name: string };
     };
     const strip = children[0];
@@ -139,7 +139,6 @@ test("the tab strip is the top row and takes the commands of the Application men
     expect(strip.props.onOpenTab).toEqual(expect.any(Function));
     expect(strip.props.onOpenFiles).toEqual(expect.any(Function));
     expect(strip.props.onToggleIconBar).toEqual(expect.any(Function));
-    expect(strip.props.iconBarOpen).toBe(true);
     expect(strip.props.splitAction.name).toBe("Split view");
     return null;
   }
@@ -147,6 +146,33 @@ test("the tab strip is the top row and takes the commands of the Application men
     renderToStaticMarkup(createElement(Window));
   } finally {
     effects.length = 0;
+  }
+});
+
+test("the window starts with a collapsed sidebar unless the player chose an open one", () => {
+  for (const [stored, open] of [
+    [null, false],
+    ["unknown", false],
+    ["true", true],
+  ] as const) {
+    vi.stubGlobal("window", { localStorage: { getItem: () => stored } });
+    vi.mocked(useState).mockReturnValueOnce([
+      { tabs: [], page: "Home" },
+      vi.fn(),
+    ]);
+    function Window() {
+      const [strip] = Children.toArray(Frame().props.children);
+      if (!isValidElement<{ iconBarOpen: boolean }>(strip))
+        throw new Error("Missing tab strip");
+      expect(strip.props.iconBarOpen).toBe(open);
+      return null;
+    }
+    try {
+      renderToStaticMarkup(createElement(Window));
+    } finally {
+      effects.length = 0;
+      vi.unstubAllGlobals();
+    }
   }
 });
 
@@ -214,7 +240,7 @@ test("only background presses on game rows bypass pane activation and editor blu
   const list = { path: "round.pgn", title: "Round", page: "Files" };
   vi.mocked(useState).mockReturnValueOnce([
     {
-      tabs: [{ game: 1, picture: { tags: [] } }],
+      tabs: [{ game: 1, picture: { tags: [], notation: [] } }],
       shownTab: 1,
       documents: [list],
       pairs: [
@@ -242,7 +268,7 @@ test("only background presses on game rows bypass pane activation and editor blu
     }
     getAttribute(name: string) {
       if (name !== "data-game-line") return null;
-      return this.table === "Collection games" ? "select" : "open";
+      return this.table === "Database games" ? "select" : "open";
     }
   }
   vi.stubGlobal("Element", Cell);
@@ -264,7 +290,7 @@ test("only background presses on game rows bypass pane activation and editor blu
       return [event.cancelBubble, event.defaultPrevented];
     };
     const pgn = new Cell("PGN games");
-    const database = new Cell("Collection games");
+    const database = new Cell("Database games");
     expect(press(pgn, 1)).toEqual([true, true]);
     expect(press(database, 1)).toEqual([true, true]);
     expect(press(pgn, 0)).toEqual([false, false]);
@@ -300,8 +326,8 @@ test.each([true, false])(
     ask.mockClear().mockResolvedValueOnce({
       type: "RestoreBoards",
       boards: [
-        { game: 4, picture: { tags: [] } },
-        { game: 7, picture: { tags: [] } },
+        { game: 4, picture: { tags: [], notation: [] } },
+        { game: 7, picture: { tags: [], notation: [] } },
       ],
       selected: 4,
     });
@@ -321,13 +347,19 @@ test.each([true, false])(
       );
       await close();
       expect(answersOnTheirWay.mock.calls).toEqual([[7]]);
-      expect(ask.mock.calls).toEqual([[{ type: "RestoreBoards" }]]);
+      expect(ask.mock.calls).toEqual([
+        [{ type: "RestoreBoards" }],
+        [{ type: "IsNewPlayer" }],
+      ]);
       expect(document.body.inert).toBe(true);
       hasDraft.mockReturnValue(!accepted);
       finish();
       await new Promise((resolve) => setTimeout(resolve, 0));
       if (!accepted) {
-        expect(ask.mock.calls).toEqual([[{ type: "RestoreBoards" }]]);
+        expect(ask.mock.calls).toEqual([
+          [{ type: "RestoreBoards" }],
+          [{ type: "IsNewPlayer" }],
+        ]);
         expect(document.body.inert).toBe(false);
         hasDraft.mockReturnValue(false);
         await close();
@@ -372,6 +404,57 @@ test("native drops leave an active import dialog in place", async () => {
     expect(stillHere()).toBe(true);
     open = true;
     expect(stillHere()).toBe(false);
+    for (const dispose of cleanup) dispose?.();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("games from links open one after another, in the order of the links", async () => {
+  const events = new EventTarget();
+  vi.stubGlobal("window", events);
+  vi.stubGlobal("HTMLElement", class {});
+  vi.stubGlobal("document", { body: { inert: false } });
+  const links: string[] = [];
+  const downloads: { link: string; refuse: (reason: string) => void }[] = [];
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const send = async (link: string) => {
+    links.push(link);
+    events.dispatchEvent(new Event("zobrist-game-link"));
+    await settle();
+  };
+  const requested = () => downloads.map(({ link }) => link);
+  ask.mockImplementation((request: { type: string; link: string }) => {
+    if (request.type === "TakeGameLink")
+      return Promise.resolve({ link: links.shift() ?? null });
+    if (request.type !== "OpenGameLink")
+      return Promise.resolve({
+        type: "RestoreBoards",
+        boards: [],
+        selected: null,
+      });
+    return new Promise((resolve) =>
+      downloads.push({
+        link: request.link,
+        refuse: (reason) => resolve({ answer: { type: "Refused", reason } }),
+      }),
+    );
+  });
+  effects.length = 0;
+  try {
+    renderToStaticMarkup(createElement(Frame));
+    const cleanup = effects.map((effect) => effect());
+    await settle();
+    await send("first");
+    await send("second");
+    expect(requested()).toEqual(["first"]);
+    downloads[0]?.refuse("No such game.");
+    await settle();
+    expect(requested()).toEqual(["first", "second"]);
+    downloads[1]?.refuse("No such game.");
+    await settle();
+    await send("third");
+    expect(requested()).toEqual(["first", "second", "third"]);
     for (const dispose of cleanup) dispose?.();
   } finally {
     vi.unstubAllGlobals();

@@ -3,6 +3,7 @@ import {
   Database,
   Folder,
   History,
+  Info,
   type LucideIcon,
   PanelLeft,
   Plus,
@@ -10,11 +11,14 @@ import {
   Save,
   Search,
   Settings,
+  ShieldCheck,
   User,
   X,
 } from "lucide-react";
 import {
+  Fragment,
   type ReactNode,
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -23,7 +27,9 @@ import {
 } from "react";
 import { AnalysisWorkspace } from "../board/AnalysisWorkspace";
 import menuStyles from "../board/BoardMenus.module.css";
+import { BoardSettingsForm, pieceSets } from "../board/BoardSettings";
 import type { GameEdit } from "../component";
+import { RecordActivity } from "../controls/activityEvents";
 import {
   CloudButton,
   creditedArchive,
@@ -35,6 +41,8 @@ import { Menu } from "../controls/Menu";
 import { searchText } from "../controls/searchText";
 import { ToolbarButton } from "../controls/ToolbarButton";
 import iconBarStyles from "../frame/IconBar.module.css";
+import { SettingsCategories } from "../frame/SettingsCategories";
+import { ThemeSettings } from "../frame/Theme";
 import tabs from "../frame/TopBar.module.css";
 import type { GamePicture } from "../generated/GamePicture";
 import {
@@ -47,6 +55,7 @@ import {
   type Library,
   message,
 } from "./api";
+import { EnginePanel } from "./EnginePanel";
 import type { CloudPanel } from "./References";
 
 const {
@@ -73,12 +82,29 @@ const {
   name: pageName,
 } = iconBarStyles;
 
-type Page = "Analysis" | "My analyses" | "User" | "Settings";
+type Page =
+  | "Analysis"
+  | "My analyses"
+  | "Administration"
+  | "Feedback"
+  | "User"
+  | "Settings";
 type Destination = { page: Page; icon: LucideIcon };
 
+/** Feedback can be sent without a name, so nobody may see who opened it. */
+const recordedPages = {
+  "My analyses": "analyses",
+  User: "user",
+  Settings: "settings",
+} as const;
+
 const destinations: readonly (readonly Destination[])[] = [
-  [{ page: "My analyses", icon: Folder }],
   [
+    { page: "My analyses", icon: Folder },
+    { page: "Administration", icon: ShieldCheck },
+  ],
+  [
+    { page: "Feedback", icon: Info },
     { page: "User", icon: User },
     { page: "Settings", icon: Settings },
   ],
@@ -86,6 +112,17 @@ const destinations: readonly (readonly Destination[])[] = [
 
 function isNarrow() {
   return window.innerWidth <= 960;
+}
+
+/**
+ * Scrolls to a part of the page that just appeared. On a phone a panel opens below the board, or
+ * below the notation when the phone is held sideways, and the messages stand above them.
+ */
+function showOnPhone(part: string) {
+  if (window.innerWidth < 760 || window.innerHeight <= 500)
+    requestAnimationFrame(() =>
+      document.querySelector(part)?.scrollIntoView({ block: "nearest" }),
+    );
 }
 
 /** The control that opened a page can be gone, so the focus goes to the page. */
@@ -172,8 +209,11 @@ type Props = {
   collections: ApiUser["collections"];
   cloud?: (panel: CloudPanel) => ReactNode;
   account: ReactNode;
-  theme: string;
-  setTheme: (name: string) => void;
+  feedback: ReactNode;
+  /** The page for administrators. Other players have none. */
+  administration?: ReactNode;
+  /** The settings for the log of what a player uses. A server without it has none. */
+  privacy?: ReactNode;
 };
 
 export function Analyses({
@@ -186,10 +226,13 @@ export function Analyses({
   collections,
   cloud,
   account,
-  theme,
-  setTheme,
+  feedback,
+  administration,
+  privacy,
 }: Props) {
+  const record = use(RecordActivity);
   const [catalog, setCatalog] = useState(false);
+  const [engine, setEngine] = useState(false);
   const [chosen, setChosen] = useState<CloudChoice>();
   const [page, setPage] = useState<Page>("Analysis");
   const onBoard = shown && page === "Analysis";
@@ -227,6 +270,11 @@ export function Analyses({
   const [menu, setMenu] = useState<string>();
   const trigger = useRef<HTMLDivElement>(null);
   function goTo(next: Page) {
+    if (next !== page && next in recordedPages)
+      record({
+        kind: "opened",
+        page: recordedPages[next as keyof typeof recordedPages],
+      });
     setPage(next);
     if (covered) dismiss();
   }
@@ -242,6 +290,13 @@ export function Analyses({
   const matches = term
     ? library?.items.filter(({ title }) => searchText(title).includes(term))
     : library?.items;
+  const recordedTerm = useRef<string>(undefined);
+  /** When the player leaves the field, because each letter would be a search otherwise. */
+  function recordSearch() {
+    if (!term || !matches || recordedTerm.current === term) return;
+    recordedTerm.current = term;
+    record({ kind: "searched", place: "analyses", found: matches.length > 0 });
+  }
   function closeSearch() {
     setSearch(undefined);
     searchBox.current?.querySelector("button")?.focus();
@@ -294,18 +349,20 @@ export function Analyses({
 
   function openCloud(collection?: string) {
     chooseCloud(collection);
+    if (!catalog) record({ kind: "opened", page: "cloud" });
     setCatalog(true);
-    if (window.innerWidth < 760)
-      requestAnimationFrame(() =>
-        document
-          .querySelector(".cloudPane")
-          ?.scrollIntoView({ block: "nearest" }),
-      );
+    showOnPhone(".cloudPane");
   }
 
   function toggleCloud() {
     if (catalog) setCatalog(false);
     else openCloud(destination?.id);
+  }
+
+  function toggleEngine() {
+    record({ kind: "clicked", button: "engine-analysis" });
+    setEngine(!engine);
+    if (!engine) showOnPhone('[aria-label="Engine analysis"]');
   }
 
   useEffect(() => {
@@ -464,8 +521,10 @@ export function Analyses({
         source.picture.place.join() !== from.picture.place.join()
       )
         return null;
-      if (intent.type !== "SetComment" && draft.pendingComment !== undefined)
+      if (intent.type !== "SetComment" && draft.pendingComment !== undefined) {
+        showOnPhone(".alerts");
         return null;
+      }
       if (
         intent.type === "EditMove" &&
         (intent.revision !== from.picture.revision ||
@@ -522,7 +581,10 @@ export function Analyses({
         return picture;
       } catch (error) {
         if (intent.type === "SetComment") retryComment.current = true;
-        if (!signal.aborted) setError(message(error));
+        if (!signal.aborted) {
+          setError(message(error));
+          showOnPhone(".alerts");
+        }
         return null;
       }
     })
@@ -531,6 +593,7 @@ export function Analyses({
   }
 
   function start() {
+    record({ kind: "clicked", button: "new-analysis" });
     void inTurn(() => {
       if (!discard("Discard unsaved changes and start a new analysis?")) return;
       boardNow.current = undefined;
@@ -636,6 +699,7 @@ export function Analyses({
     }).finally(() => setQueued(false));
   }
 
+  const retry = text && editor?.pendingComment !== undefined;
   const showsCloud = catalog && !text;
   const mustChoose = !showsCloud && !destination && playable.length > 0;
   const cloudEntries = collections.length
@@ -661,12 +725,6 @@ export function Analyses({
       run: () => setReload(reload + 1),
     },
   ];
-  const themes = ["System", "Light", "Dark"].map((name) => ({
-    name,
-    checked: theme === name,
-    disabled: false,
-    run: () => setTheme(name),
-  }));
   const menus = [
     {
       name: "Game",
@@ -685,8 +743,6 @@ export function Analyses({
           disabled: text || !picture,
           run: toggleCloud,
         },
-        { separator: "Theme" },
-        ...themes,
       ],
     },
   ];
@@ -745,7 +801,10 @@ export function Analyses({
       >
         {destinations.map((group) => (
           <div className={pageGroup} key={group[0]?.page}>
-            {group.map(({ page: next, icon: Icon }) => (
+            {(administration
+              ? group
+              : group.filter(({ page }) => page !== "Administration")
+            ).map(({ page: next, icon: Icon }) => (
               <button
                 key={next}
                 type="button"
@@ -813,6 +872,7 @@ export function Analyses({
                       autoComplete="off"
                       ref={focusSearch}
                       value={search}
+                      onBlur={recordSearch}
                       onChange={(event) => setSearch(event.target.value)}
                       onKeyDown={(event) => {
                         if (event.key === "Escape") {
@@ -880,23 +940,38 @@ export function Analyses({
               </div>
             </>
           )}
+          {page === "Administration" && administration}
+          {page === "Feedback" && feedback}
           {page === "User" && <div className="account">{account}</div>}
           {page === "Settings" && (
-            <fieldset className="themes">
-              <legend>Theme</legend>
-              {themes.map(({ name, checked, run }) => (
-                <label key={name}>
-                  <input
-                    type="radio"
-                    name="theme"
-                    value={name}
-                    checked={checked}
-                    onChange={run}
-                  />
-                  {name}
-                </label>
-              ))}
-            </fieldset>
+            <div className="desktop">
+              <SettingsCategories
+                controls={{
+                  "Board appearance": (
+                    <>
+                      <BoardSettingsForm moveHints={false} />
+                      <p>
+                        Authors and licenses of the pieces:
+                        {pieceSets.map(([set, name]) => (
+                          <Fragment key={set}>
+                            {" "}
+                            <a
+                              href={`/pieces/${set}/LICENSE.txt`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {name}
+                            </a>
+                          </Fragment>
+                        ))}
+                      </p>
+                    </>
+                  ),
+                  Theme: <ThemeSettings />,
+                  ...(privacy && { Privacy: privacy }),
+                }}
+              />
+            </div>
           )}
         </section>
       )}
@@ -962,33 +1037,16 @@ export function Analyses({
                 opensMenu: mustChoose,
               }}
             />
-            {current && !editor.conflict && (
-              <label className="history">
-                <History />
-                <select
-                  aria-label="Version"
-                  disabled={busy || current.version === 1}
-                  value={preview?.version ?? current.version}
-                  onChange={(event) => {
-                    const version = Number(event.target.value);
-                    if (version === current.version) {
-                      setPreview(undefined);
-                      setError("");
-                    } else read(current.id, version);
-                  }}
-                >
-                  {Array.from({ length: current.version }, (_, index) => (
-                    <option
-                      key={current.version - index}
-                      value={current.version - index}
-                    >
-                      Version {current.version - index}
-                      {index === 0 ? " (current)" : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+            <button
+              type="button"
+              className="actionButton"
+              title="Analyse the position with Stockfish on your device"
+              aria-pressed={engine}
+              disabled={text || !picture}
+              onClick={toggleEngine}
+            >
+              Engine
+            </button>
             <button
               type="button"
               className="actionButton"
@@ -1043,6 +1101,31 @@ export function Analyses({
               </label>
             )}
           </form>
+          {/* Under Save, because the end of the analysis can stand outside the window. */}
+          {(error || editor.conflict || retry) && (
+            <div className="alerts">
+              {retry && (
+                <p role="alert">
+                  Return to the board to retry your comment.{" "}
+                  {editor.pendingComment}
+                </p>
+              )}
+              {error && (
+                <p role="alert">
+                  {error}
+                  {showsCloud &&
+                    editor.pendingComment !== undefined &&
+                    " Close Cloud to change your comment."}
+                </p>
+              )}
+              {editor.conflict && (
+                <p role="alert">
+                  A newer version exists. {editor.conflict} Save a copy or
+                  reload the latest version.
+                </p>
+              )}
+            </div>
+          )}
           {!text &&
             (drawn && picture ? (
               <div
@@ -1069,6 +1152,11 @@ export function Analyses({
                       choose: chooseCloud,
                     }),
                   }}
+                  engine={
+                    engine && (
+                      <EnginePanel pgn={drawn.pgn} place={picture.place} />
+                    )
+                  }
                   key={drawn.key}
                   picture={picture}
                   edit={(intent) => send(intent, drawn)}
@@ -1081,23 +1169,11 @@ export function Analyses({
                 Loading board…
               </p>
             ))}
-          {text && editor.pendingComment !== undefined && (
-            <p role="alert">
-              Return to the board to retry your comment. {editor.pendingComment}
-            </p>
-          )}
-          {error && <p role="alert">{error}</p>}
           {editor.conflict && !text && (
             <details>
               <summary>Unsaved PGN</summary>
               <pre>{editor.pgn}</pre>
             </details>
-          )}
-          {editor.conflict && (
-            <p role="alert">
-              A newer version exists. {editor.conflict} Save a copy or reload
-              the latest version.
-            </p>
           )}
           <div className="actions">
             {editor.conflict && current ? (
@@ -1121,6 +1197,32 @@ export function Analyses({
               </>
             ) : (
               <>
+                {current && (
+                  <label className="history">
+                    <History />
+                    <select
+                      aria-label="Version"
+                      disabled={busy || current.version === 1}
+                      value={preview?.version ?? current.version}
+                      onChange={(event) => {
+                        const version = Number(event.target.value);
+                        if (version === current.version) {
+                          setPreview(undefined);
+                          setError("");
+                        } else read(current.id, version);
+                      }}
+                    >
+                      {Array.from({ length: current.version }, (_, index) => (
+                        <option
+                          key={current.version - index}
+                          value={current.version - index}
+                        >
+                          v{current.version - index}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <span role="status">
                   {reading
                     ? "Loading…"
@@ -1162,7 +1264,7 @@ export function Analyses({
         >
           <BookOpen />
           <p>
-            Open a saved analysis, choose <strong>Analyze game</strong> in a
+            Open a saved analysis, choose <strong>Analyse game</strong> in a
             reference game, or start from the first move.
           </p>
           <button

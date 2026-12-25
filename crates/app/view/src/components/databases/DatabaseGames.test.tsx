@@ -1,10 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { basicColumns, GameRows, selectGames } from "../../controls/GameRows";
+import { firstPage } from "../../controls/gameQuery";
 import type { GameRow } from "../../generated/GameRow";
 import { ask } from "../../ipc";
-import { DatabaseGames, firstPage } from "./DatabaseGames";
+import { DatabaseGames } from "./DatabaseGames";
 import { activeFilters } from "./FilterGames";
+import { withoutNames } from "./PreparePlayer";
 
 const path = "Club.zobrist";
 
@@ -69,12 +71,14 @@ function render() {
   return renderToStaticMarkup(
     <DatabaseGames
       path={path}
-      card={{ title: "Club", role: "General", favorite: false, searches: [] }}
+      card={{ title: "Club", uses: [], favorite: false, searches: [] }}
       busy={false}
       saveCard={vi.fn()}
       open={vi.fn()}
+      openLine={vi.fn()}
       created={created}
       openDatabase={vi.fn()}
+      train={vi.fn()}
     />,
   );
 }
@@ -116,6 +120,11 @@ test.each([
     { players: ["Ada", "Ben"], tournament: "Cup" },
     ["Player is Ada", "Player is Ben", "Tournament is Cup", "Player: Ada"],
   ],
+  [
+    {},
+    { white_player: "Ada", black_player: "Ben" },
+    ["White is Ada", "Black is Ben"],
+  ],
   [{}, { since: 1990, until: 2000 }, ["Year 1990–2000"]],
   [{}, { white: "Ada", until: 0 }, ["White: Ada", "Year through 0"]],
   [
@@ -143,6 +152,104 @@ test.each([
       names.filter((name) => name !== text),
     );
   }
+});
+
+test("preparing against a player drops the filters that name one and keeps the others", () => {
+  const { event, page, player, extra } = withoutNames({
+    ...firstPage,
+    player: "Carlsen",
+    event: "Club night",
+    page: 3,
+    extra: {
+      ...firstPage.extra,
+      players: ["Carlsen, Magnus"],
+      white_player: "Carlsen, Magnus",
+      black_player: "Caruana, Fabiano",
+      opponent: "Caruana",
+      white: "Carlsen",
+      black: "Caruana",
+      eco_from: "B1",
+    },
+  });
+  expect({ event, page, player, extra }).toEqual({
+    event: "Club night",
+    page: 1,
+    player: null,
+    extra: { ...firstPage.extra, eco_from: "B1" },
+  });
+});
+
+test("names the active annotation filters and removes them one by one", () => {
+  const annotations = {
+    text: " only move ",
+    kinds: [
+      "Novelty" as const,
+      "Comments" as const,
+      "Shapes" as const,
+      "Variations" as const,
+    ],
+    symbols: ["??" as const, "?" as const],
+  };
+  const active = activeFilters({ ...firstPage, annotations, page: 3 });
+  const names = [
+    "Comment: only move",
+    "With comments",
+    "With variations",
+    "With arrows or colours",
+    "With novelty",
+    "Move with ? or ??",
+  ];
+  expect(active.map(({ text }) => text)).toEqual(names);
+  for (const { text, without } of active) {
+    expect(without.page).toBe(1);
+    expect(activeFilters(without).map((left) => left.text)).toEqual(
+      names.filter((name) => name !== text),
+    );
+  }
+});
+
+const side = { queens: "", rooks: "", bishops: "", knights: "", pawns: "" };
+const rooks = { ...side, queens: "0", rooks: "1", bishops: "0", knights: "0" };
+test.each([
+  [{ reversed: true, moves: 4 }, []],
+  [{ white: rooks, black: rooks }, ["Rook ending"]],
+  [
+    { white: { ...rooks, pawns: "3" }, black: rooks },
+    ["Rook ending, pawns 3 against any"],
+  ],
+  [
+    { white: rooks, black: rooks, reversed: true, moves: 1 },
+    ["Rook ending, or reversed, for 1 move"],
+  ],
+  [
+    { white: { ...side, rooks: "2", pawns: " 3+ " }, moves: 5 },
+    ["Material R2 P3+ against any, for 5 moves"],
+  ],
+  [{ bishops: "Same" as const }, ["Bishops on same colour"]],
+])("names the material in %j", (change, names) => {
+  const material = { ...firstPage.material, ...change };
+  const active = activeFilters({ ...firstPage, material, page: 3 });
+  expect(active.map(({ text }) => text)).toEqual(names);
+  for (const { without } of active) expect(without).toEqual(firstPage);
+});
+
+test.each([
+  [{ pieces: " ", exact: true, reversed: true }, []],
+  [{ pieces: "8/8/8/8/8/8/8/8 w - - 0 1" }, []],
+  [{ pieces: "8/8/8/3N4/8/8/8/8" }, ["Position White Nd5"]],
+  [
+    { pieces: "6k1/8/4p3/3N4/4P3/8/8/6K1 b - - 0 1", exact: true },
+    ["Position White Kg1 Nd5 e4, Black Kg8 e6, no others"],
+  ],
+  [
+    { pieces: "rnbqkbnr/8/8/8/8/8/8/7K", reversed: true },
+    ["Position with 9 pieces, or reversed"],
+  ],
+])("names the pieces on their squares in %j", (change, names) => {
+  const position = { ...firstPage.position, ...change };
+  const active = activeFilters({ ...firstPage, position, page: 3 });
+  expect(active.map(({ text }) => text)).toEqual(names);
+  for (const { without } of active) expect(without).toEqual(firstPage);
 });
 
 const five = [5, 4, 3, 2, 1].map((number) => row(number, `W${number}`, "B"));
@@ -177,7 +284,7 @@ function answerWith(...answers: object[]) {
 test("copies the PGN of the selected games in the order of the list", async () => {
   selectTwoAndFive();
   answerWith({ type: "UseDatabaseGames", text: "game 5\n\ngame 2\n" });
-  await browse().act(2, "Copy");
+  await browse().act?.(2, "Copy");
   expect(vi.mocked(ask).mock.calls).toEqual([
     [
       {
@@ -196,7 +303,7 @@ test("copies the PGN of the selected games in the order of the list", async () =
 test("an action on a row outside the selection takes only that row and keeps the selection", async () => {
   selectTwoAndFive();
   answerWith({ type: "UseDatabaseGames", text: "game 3\n" });
-  await browse().act(3, "Copy");
+  await browse().act?.(3, "Copy");
   expect(vi.mocked(ask).mock.lastCall?.[0]).toMatchObject({ numbers: [3] });
   const page = render();
   expect(page).toContain("Copied 1 game<");
@@ -234,7 +341,7 @@ test.each([
   async (action, dialog) => {
     selectTwoAndFive();
     answerWith({ type: dialog.type, path: null });
-    await browse().act(5, action);
+    await browse().act?.(5, action);
     expect(vi.mocked(ask).mock.calls).toEqual([[dialog]]);
     expect(created).not.toHaveBeenCalled();
     expect(render()).toContain('<span role="status">2 selected</span>');
@@ -247,7 +354,7 @@ test("exports to the chosen PGN and leaves the list of databases alone", async (
     { type: "PickPgnPath", path: "/games/Two.pgn" },
     { type: "UseDatabaseGames", text: null },
   );
-  await browse().act(5, "Export");
+  await browse().act?.(5, "Export");
   expect(vi.mocked(ask).mock.lastCall?.[0]).toEqual({
     type: "UseDatabaseGames",
     path,
@@ -264,7 +371,7 @@ test("a new training collection is announced to the list of databases", async ()
     { type: "PickNewDatabasePath", path: "/games/Drill.zobrist" },
     { type: "UseDatabaseGames", text: null },
   );
-  await browse().act(5, "Train");
+  await browse().act?.(5, "Train");
   expect(vi.mocked(ask).mock.lastCall?.[0]).toEqual({
     type: "UseDatabaseGames",
     path,
@@ -272,7 +379,7 @@ test("a new training collection is announced to the list of databases", async ()
     action: { type: "Train", destination: "/games/Drill.zobrist" },
   });
   expect(created.mock.calls).toEqual([["/games/Drill.zobrist"]]);
-  expect(render()).toContain("Created a training collection with 2 games");
+  expect(render()).toContain("Created a training database with 2 games");
 });
 
 test("a refused destination shows the reason and announces nothing", async () => {
@@ -281,7 +388,7 @@ test("a refused destination shows the reason and announces nothing", async () =>
   vi.mocked(ask).mockRejectedValueOnce(
     "A file already exists at /games/Drill.zobrist. Choose a new file.",
   );
-  await browse().act(5, "Train");
+  await browse().act?.(5, "Train");
   expect(created).not.toHaveBeenCalled();
   expect(render()).toMatch(
     /role="alert"[^>]*>A file already exists at \/games\/Drill\.zobrist\. Choose a new file\.</,
@@ -292,7 +399,7 @@ test("a PGN that cannot be read is reported instead of a refused clipboard", asy
   selectTwoAndFive();
   vi.mocked(ask).mockRejectedValueOnce("File unavailable");
   write.mockRejectedValue(new Error("NotAllowedError"));
-  await browse().act(5, "Copy");
+  await browse().act?.(5, "Copy");
   const page = render();
   expect(page).toMatch(/role="alert"[^>]*>File unavailable</);
   expect(page).not.toContain("Copied");

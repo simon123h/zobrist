@@ -11,6 +11,7 @@ import {
 type Choice = "File" | "Folder" | "New" | "Engine";
 type Picker =
   | "PickCollectionFile"
+  | "PickDatabaseSource"
   | "PickPgnPath"
   | "PickNewDatabasePath"
   | "PickEnginePath"

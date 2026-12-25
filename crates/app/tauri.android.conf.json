@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "frontendDist": "../../target/phone"
+  },
+  "app": {
+    "windows": [
+      {
+        "create": false,
+        "url": "phone.html"
+      }
+    ]
+  },
+  "bundle": {
+    "fileAssociations": [
+      {
+        "ext": ["pgn"],
+        "mimeType": "application/x-chess-pgn",
+        "androidIntentActionFilters": ["view", "send"]
+      },
+      {
+        "ext": ["pgn"],
+        "mimeType": "application/vnd.chess-pgn",
+        "androidIntentActionFilters": ["view", "send"]
+      },
+      {
+        "ext": ["pgn"],
+        "mimeType": "application/octet-stream",
+        "androidIntentActionFilters": ["view", "send"]
+      }
+    ],
+    "android": {
+      "minSdkVersion": 29
+    }
+  }
+}

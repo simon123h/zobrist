@@ -1,0 +1,340 @@
+.phone {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  background: var(--top-bar-background-color);
+  position: relative;
+  z-index: 1;
+}
+
+.bar h1 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--analysis-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+.more {
+  position: relative;
+}
+
+/* As wide as the screen, with the two players and the move controls. A low screen makes it smaller,
+   so that the engine and the notation keep their room. */
+.board {
+  flex: none;
+  display: flex;
+  height: min(100vw + 4 * var(--player-height), 62dvh + var(--player-height));
+}
+
+/* Over a narrow board GameBoard leaves a row free for the buttons of a tile. A phone has none, so
+   this row lies under the bar. */
+@media (max-width: 471px) {
+  .board {
+    margin-top: calc(-1 * var(--player-height));
+  }
+}
+
+/* Over the row that the board leaves free, or that row takes the taps on the button. */
+.refusedSave {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--refusal-color);
+}
+
+.engine {
+  flex: none;
+}
+
+.choice {
+  flex: none;
+  display: flex;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-top: 1px solid var(--analysis-line);
+}
+
+.choice button {
+  flex: 1;
+  height: var(--button-height);
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--analysis-muted);
+  font: inherit;
+}
+
+.choice button[aria-pressed="true"] {
+  border-color: var(--analysis-accent);
+  color: inherit;
+}
+
+.notation {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--analysis-line);
+}
+
+/* In the place of the hint that the notation draws itself. */
+.hint {
+  margin: 0;
+  color: var(--analysis-muted);
+}
+
+/* Held sideways, a phone in a browser has the room beside the board. The players and the move
+   controls stand there too, as in BoardPage.module.css. */
+@media (min-aspect-ratio: 8 / 5) and (max-height: 500px) and (pointer: coarse) {
+  .sideways {
+    display: grid;
+    grid-template-columns:
+      calc(
+        100dvh -
+        var(--icon-button-height) +
+        3 *
+        var(--player-control-width) +
+        var(--tile-gap)
+      )
+      minmax(0, 1fr);
+    grid-template-rows: repeat(4, auto) minmax(0, 1fr);
+  }
+
+  .sideways > .bar,
+  .sideways > .refusedSave {
+    grid-column: 1 / -1;
+  }
+
+  .sideways > .board {
+    grid-area: 3 / 1 / -1;
+    height: auto;
+    min-height: 0;
+  }
+
+  .sideways > .engine,
+  .sideways > .choice,
+  .sideways > .notation {
+    grid-column: 2;
+    border-left: 1px solid var(--analysis-line);
+  }
+
+  .sideways > .engine {
+    grid-row: 3;
+  }
+
+  .sideways > .choice {
+    grid-row: 4;
+  }
+
+  .sideways > .notation {
+    grid-row: 5;
+  }
+}
+
+/* Lies over every page, because a page can close before its answer comes. */
+.message {
+  position: fixed;
+  z-index: 3;
+  inset: auto 0 0;
+  margin: 0;
+  padding: 12px;
+  border-top: 1px solid var(--analysis-line);
+  background: var(--top-bar-background-color);
+  overflow-wrap: anywhere;
+}
+
+.question {
+  max-width: calc(100vw - 32px);
+  padding: 16px;
+}
+
+.question p {
+  margin: 0 0 16px;
+}
+
+.question div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Lies over the board, which stays as it is underneath. */
+.page {
+  position: fixed;
+  z-index: 2;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background-color);
+}
+
+.page .bar {
+  padding-left: 0;
+}
+
+.page .bar > :global(.actionButton) {
+  height: calc(var(--icon-button-height) - 8px);
+  margin: 4px 12px 4px 8px;
+}
+
+.page .bar h1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The pages of the frame lay themselves out by this container and these spaces. */
+.account {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  container: page / inline-size;
+  --page-row-height: 0px;
+  --page-row-padding: 4px;
+  --page-row-inset: 4px;
+  --page-content-gap: 0px;
+  --page-content-inset: 12px;
+}
+/* These pages bring the space around them that a category of Settings already has. */
+.flush {
+  margin-inline: calc(-1 * var(--page-content-inset));
+}
+
+.text {
+  margin: 0;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+.text p {
+  margin: 0 0 12px;
+}
+
+.refusal {
+  color: var(--refusal-color);
+}
+
+.search {
+  flex: none;
+  height: var(--button-height);
+  margin: 8px 12px;
+  padding: var(--field-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--background-color);
+  color: inherit;
+  font: inherit;
+}
+
+.paste {
+  flex: 1;
+  min-height: 0;
+  max-height: 480px;
+  margin: 8px 12px;
+  padding: var(--field-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--background-color);
+  color: inherit;
+  font: inherit;
+  resize: none;
+}
+
+.rows {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-content: center;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 1px solid var(--list-line-color);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Both players matter, so long names take a second line. */
+.row span:first-child {
+  white-space: normal;
+}
+
+.row .detail {
+  color: var(--analysis-muted);
+}
+
+.turning {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--analysis-line);
+}
+
+/* The moves and the games scroll as one, because little room is left under the board. */
+.found {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.found .rows {
+  overflow: visible;
+}
+
+.found .search {
+  width: calc(100% - 24px);
+}
+
+.group {
+  margin: 0;
+  padding: 16px 12px 8px;
+  color: var(--analysis-muted);
+  font-size: var(--analysis-subtitle-size);
+  font-weight: var(--heading-weight);
+}
+
+.row[aria-current="true"] {
+  color: var(--analysis-accent);
+}
+
+.source {
+  width: calc(100% - 24px);
+  height: var(--button-height);
+  margin: 8px 12px;
+  padding: var(--field-padding);
+  border: 1px solid var(--field-line-color);
+  border-radius: var(--field-corner-radius);
+  background: var(--background-color);
+  color: inherit;
+  font: inherit;
+}

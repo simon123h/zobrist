@@ -65,11 +65,9 @@ impl CloudAnswer {
                 for (score, moves) in evaluation.into_lines() {
                     let evaluation = match score {
                         CloudScore::Centipawns(value) => {
-                            AnalysisLine::evaluation(Score::Centipawns(value), Color::White)
+                            Score::Centipawns(value).for_white(Color::White)
                         }
-                        CloudScore::Mate(value) => {
-                            AnalysisLine::evaluation(Score::Mate(value.get()), Color::White)
-                        }
+                        CloudScore::Mate(value) => Score::Mate(value.get()).for_white(Color::White),
                         CloudScore::Tablebase(outcome) => match outcome {
                             TablebaseOutcome::Win => "White wins",
                             TablebaseOutcome::Loss => "Black wins",
@@ -232,12 +230,24 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ipc::Request;
+    use crate::ipc::{MoveSquares, Request};
+    use zobrist_board::LineStep;
 
     fn stored(position: &Chess, depth: u32, lines: &serde_json::Value) -> CloudEvaluation {
         let fen = Fen::from_position(position, EnPassantMode::Legal).to_string();
         let reply = json!({"fen":fen, "depth":depth, "knodes":100, "pvs":lines});
         CloudEvaluation::from_response(reply.to_string().as_bytes(), &fen).unwrap()
+    }
+
+    fn step(text: &str, fen: &str, [from, to]: [&str; 2]) -> LineStep {
+        LineStep {
+            text: text.into(),
+            fen: fen.into(),
+            last_move: Some(MoveSquares {
+                from: from.into(),
+                to: to.into(),
+            }),
+        }
     }
 
     #[test]
@@ -262,7 +272,20 @@ mod tests {
                 lines: vec![AnalysisLine {
                     moves: vec!["g8f6".into(), "e1h1".into()],
                     evaluation: "+0.18".into(),
+                    chances: None,
                     notation: "3... Nf6 4. O-O".into(),
+                    steps: vec![
+                        step(
+                            "3... Nf6",
+                            "r1bqkb1r/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+                            ["g8", "f6"]
+                        ),
+                        step(
+                            "4. O-O",
+                            "r1bqkb1r/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+                            ["e1", "g1"]
+                        )
+                    ],
                 }],
             }
         );
@@ -283,7 +306,13 @@ mod tests {
                 lines: vec![AnalysisLine {
                     moves: vec!["g3g2".into()],
                     evaluation: "Black mates in 1".into(),
+                    chances: None,
                     notation: "1... Qg2#".into(),
+                    steps: vec![step(
+                        "1... Qg2#",
+                        "8/8/8/8/8/5k2/6q1/7K w - - 1 2",
+                        ["g3", "g2"]
+                    )],
                 }],
             }
         );
@@ -321,7 +350,25 @@ mod tests {
                 lines: vec![AnalysisLine {
                     moves: vec!["g8f6".into(), "e1g1".into(), "f6e4".into()],
                     evaluation: "+0.01".into(),
+                    chances: None,
                     notation: "3... Nf6 4. O-O Nxe4".into(),
+                    steps: vec![
+                        step(
+                            "3... Nf6",
+                            "r1bqkb1r/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+                            ["g8", "f6"]
+                        ),
+                        step(
+                            "4. O-O",
+                            "r1bqkb1r/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 b kq - 5 4",
+                            ["e1", "g1"]
+                        ),
+                        step(
+                            "Nxe4",
+                            "r1bqkb1r/pppp1ppp/2n5/1B2p3/4n3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 0 5",
+                            ["f6", "e4"]
+                        )
+                    ],
                 }],
             }
         );
@@ -360,6 +407,19 @@ mod tests {
         }
     }
 
+    fn line(squares: [&str; 2], evaluation: &str, notation: &str, fen: &str) -> CloudAnswer {
+        CloudAnswer::Evaluated {
+            depth: None,
+            lines: vec![AnalysisLine {
+                moves: vec![squares.concat()],
+                evaluation: evaluation.into(),
+                chances: None,
+                notation: notation.into(),
+                steps: vec![step(notation, fen, squares)],
+            }],
+        }
+    }
+
     #[test]
     fn a_chessdb_endgame_names_the_tablebase_result_and_shows_no_depth() {
         let answer = |fen: &str, reply: &str| {
@@ -371,18 +431,15 @@ mod tests {
             let evaluation = CloudEvaluation::from_chessdb(reply.as_bytes(), fen);
             CloudAnswer::from_lookup(CloudEngine::ChessDb, evaluation, &position)
         };
-        let line = |moves: &str, evaluation: &str, notation: &str| CloudAnswer::Evaluated {
-            depth: None,
-            lines: vec![AnalysisLine {
-                moves: vec![moves.into()],
-                evaluation: evaluation.into(),
-                notation: notation.into(),
-            }],
-        };
         let king_takes_queen = "4k3/3Q4/8/8/8/8/8/K7 b - - 17 42";
         assert_eq!(
             answer(king_takes_queen, "score:0,depth:0,pv:e8d7"),
-            line("e8d7", "Draw", "42... Kxd7")
+            line(
+                ["e8", "d7"],
+                "Draw",
+                "42... Kxd7",
+                "8/3k4/8/8/8/8/8/K7 w - - 0 43"
+            )
         );
         assert_eq!(
             answer(king_takes_queen, "score:0,depth:0,pv:e8e7"),
@@ -395,14 +452,24 @@ mod tests {
                 "8/8/8/4k3/8/8/3q4/7K b - - 0 1",
                 "score:24996,depth:-4,pv:e5e4"
             ),
-            line("e5e4", "Black wins", "1... Ke4")
+            line(
+                ["e5", "e4"],
+                "Black wins",
+                "1... Ke4",
+                "8/8/8/8/4k3/8/3q4/7K w - - 1 2"
+            )
         );
         assert_eq!(
             answer(
                 "8/8/8/4k3/8/8/3q4/7K w - - 0 1",
                 "score:-24995,depth:5,pv:h1g1"
             ),
-            line("h1g1", "Black wins", "1. Kg1")
+            line(
+                ["h1", "g1"],
+                "Black wins",
+                "1. Kg1",
+                "8/8/8/4k3/8/8/3q4/6K1 b - - 1 1"
+            )
         );
         // The tablebase answers even a mate in one with a result, not a mate distance.
         assert_eq!(
@@ -410,26 +477,46 @@ mod tests {
                 "8/8/8/8/8/5kq1/8/7K b - - 0 1",
                 "score:24999,depth:-1,pv:g3g2"
             ),
-            line("g3g2", "Black wins", "1... Qg2#")
+            line(
+                ["g3", "g2"],
+                "Black wins",
+                "1... Qg2#",
+                "8/8/8/8/8/5k2/6q1/7K w - - 1 2"
+            )
         );
         assert_eq!(
             answer(
                 "6N1/5KR1/2n5/8/8/8/2n5/1k6 w - - 0 1",
                 "score:19517,depth:-483,pv:f7e6"
             ),
-            line("f7e6", "White wins or draws (50-move rule)", "1. Ke6")
+            line(
+                ["f7", "e6"],
+                "White wins or draws (50-move rule)",
+                "1. Ke6",
+                "6N1/6R1/2n1K3/8/8/8/2n5/1k6 b - - 1 1"
+            )
         );
         assert_eq!(
             answer(
                 "7k/3Q4/8/8/4K3/8/8/8 w - - 0 1",
                 "score:24995,depth:-5,pv:e4f5"
             ),
-            line("e4f5", "White wins", "1. Kf5")
+            line(
+                ["e4", "f5"],
+                "White wins",
+                "1. Kf5",
+                "7k/3Q4/8/5K2/8/8/8/8 b - - 1 1"
+            )
         );
         let white_defends = "7K/3q4/8/8/4k3/8/8/8 w - - 0 1";
         assert_eq!(
             answer(white_defends, "score:-19880,depth:120,pv:h8g8"),
-            line("h8g8", "Black wins or draws (50-move rule)", "1. Kg8")
+            line(
+                ["h8", "g8"],
+                "Black wins or draws (50-move rule)",
+                "1. Kg8",
+                "6K1/3q4/8/8/4k3/8/8/8 b - - 1 1"
+            )
         );
     }
 

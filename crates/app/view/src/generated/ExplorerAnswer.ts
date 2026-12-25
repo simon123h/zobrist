@@ -18,7 +18,11 @@ moves: Array<ExplorerMove>,
 /**
  * Selected examples, never a full result set.
  */
-games: Array<ExplorerExample>, } | { "type": "Refused", 
+games: Array<ExplorerExample>, } | { "type": "SignInNeeded", 
+/**
+ * Lichess no longer accepts the connection saved on this device.
+ */
+expired: boolean, } | { "type": "Refused", 
 /**
  * A message without any credentials.
  */

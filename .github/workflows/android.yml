@@ -1,0 +1,140 @@
+name: android
+
+on:
+  # Keeps the caches of main fresh, which every pull request loads.
+  schedule:
+    - cron: "37 2 * * *"
+      timezone: Europe/Zurich
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: The API level of Android in the emulator, 29 for Android 10
+        default: "36"
+  pull_request:
+    paths:
+      - .github/workflows/android.yml
+      - scripts/build-android.sh
+      - scripts/fetch-stockfish.sh
+      - crates/app/android/**
+      - crates/app/src/**
+      - crates/app/tauri*.json
+      - crates/app/view/e2e/phone.ts
+      - crates/app/view/phone.html
+      - crates/app/view/src/phone/**
+      - crates/app/view/vite.phone.config.ts
+      - crates/engine/**
+      - crates/stockfish/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Builds the app for an emulator on a PC and uses it there without a network.
+  emulator:
+    if: ${{ !(github.event.pull_request.draft && startsWith(github.head_ref, 'release-plz-')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          target: x86_64-linux-android
+          cache-on-failure: false
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: crates/app/view/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: crates/app/view/package.json
+      - run: pnpm --dir crates/app/view install --frozen-lockfile
+      # The gate has no Stockfish to compile, so its tests run only here.
+      - name: Test the built-in Stockfish
+        run: ZOBRIST_STOCKFISH=$(scripts/fetch-stockfish.sh) cargo test -p zobrist-stockfish --locked
+      # Maven Central refuses a runner whose address asked for too much, so the packages are kept.
+      # Only main saves them. No pull request can load the cache of another, and a dozen of them
+      # fill the 10 GB of the repository, which pushes out the one from main.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: gradle
+        with:
+          path: &gradle |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('Cargo.lock', 'crates/app/view/pnpm-lock.yaml', 'scripts/build-android.sh') }}
+          restore-keys: gradle-
+      - name: Build the APK
+        run: |
+          apk=$(NDK_HOME=$ANDROID_NDK_HOME scripts/build-android.sh x86_64)
+          mv "$apk" zobrist-android-x86_64.apk
+          ls -l zobrist-android-x86_64.apk
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.gradle.outputs.cache-hit != 'true'
+        with:
+          path: *gradle
+          key: ${{ steps.gradle.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zobrist-android-x86_64
+          path: zobrist-android-x86_64.apk
+          if-no-files-found: error
+      - name: Check what the APK holds
+        run: |
+          unzip -l zobrist-android-x86_64.apk lib/x86_64/libzobrist_app.so
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 | sort --version-sort | tail -1)
+          "$tools/apksigner" verify --verbose zobrist-android-x86_64.apk
+          "$tools/aapt2" dump permissions zobrist-android-x86_64.apk | tee permissions.txt
+          if grep -q android.permission.INTERNET permissions.txt; then
+            echo "The app asks for the network" >&2
+            exit 1
+          fi
+      - name: Start an emulator, with Android 16 unless asked for another
+        timeout-minutes: 15
+        env:
+          API_LEVEL: ${{ inputs.api_level || '36' }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools=$ANDROID_HOME/cmdline-tools/latest/bin
+          # The two tools below look for the device in different folders by default.
+          export ANDROID_USER_HOME=$HOME/.android ANDROID_AVD_HOME=$HOME/.android/avd
+          mkdir -p "$ANDROID_AVD_HOME"
+          # The image with Google's services stopped answering in about half of the runs.
+          image="system-images;android-$API_LEVEL;default;x86_64"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$image" >/dev/null
+          "$tools/avdmanager" create avd --name phone --package "$image" --device medium_phone
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          # The runner has four cores, and two of them stay free for the check itself.
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 -cores 2 >emulator.log 2>&1 &
+          "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          # The log is written from here on, because an emulator that hangs no longer gives it out.
+          nohup "$ANDROID_HOME/platform-tools/adb" logcat >logcat.txt 2>&1 &
+      - name: Use the app in airplane mode
+        timeout-minutes: 10
+        run: node crates/app/view/e2e/phone.ts zobrist-android-x86_64.apk screenshots
+      - name: Show what the system says about the failure
+        if: failure()
+        run: |
+          date --utc
+          adb devices
+          grep -aE ' F DEBUG | F libc |AndroidRuntime: |lowmemorykiller: Kill|ActivityManager: (Killing|Process|ANR)' logcat.txt | tail -100 || true
+          echo "The log ends with:"
+          tail -5 logcat.txt
+          tail -5 emulator.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emulator-check
+          path: |
+            screenshots
+            logcat.txt
+            emulator.log

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::error::Error;
+use std::io::{Seek, SeekFrom, Write};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
@@ -10,12 +11,13 @@ use std::{array, env, fs, io, process, slice, thread};
 use shakmaty::fen::Fen;
 use shakmaty::san::San;
 use shakmaty::uci::UciMove;
-use shakmaty::{CastlingMode, Chess, Color, KnownOutcome, Outcome, Position};
+use shakmaty::{Board, CastlingMode, Chess, Color, KnownOutcome, Outcome, Position};
 use zobrist_core::game::{AnnotationSymbol, Game, GameBuilder, Tag};
 use zobrist_store::{
-    ComparisonGame, ComparisonMove, Database, DatabaseMove, DatabaseWriter, GameColumn, GameQuery,
-    NameColumn, NameKind, NameQuery, PgnGameRow, PositionComparison, append_database_game,
-    pgn_year,
+    AnnotationKind, AnnotationQuery, ComparisonGame, ComparisonMove, Database, DatabaseMove,
+    DatabaseWriter, GameColumn, GameQuery, HeaderRanges, MaterialQuery, NameColumn, NameKind,
+    NameQuery, OpenError, PgnGameRow, PlacementQuery, PositionComparison, RatedPlayers,
+    SideMaterial, append_database_game, pgn_year, replace_database_game,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -69,6 +71,11 @@ fn indexes(bytes: &[u8]) -> Vec<Range<usize>> {
     places
         .map(|(start, length)| start..start + length)
         .collect()
+}
+
+fn write_at(mut file: &fs::File, bytes: &[u8], place: usize) -> io::Result<()> {
+    file.seek(SeekFrom::Start(place as u64))?;
+    file.write_all(bytes)
 }
 
 /// Opens a copy of a collection whose indexes are damaged, so that every search reads its games.
@@ -741,12 +748,13 @@ fn game_lists_agree_with_and_without_an_index() {
             .flat_map(|order| filters.map(|filter| (order, filter)))
         {
             let query = GameQuery {
-                player: player.map(str::to_owned),
-                event: event.map(str::to_owned),
-                year: year.map(str::to_owned),
-                result: result.map(str::to_owned),
+                players: player.map(str::to_owned).into_iter().collect(),
+                events: event.map(str::to_owned).into_iter().collect(),
+                years: year.and_then(pgn_year).map(|year| year..=year),
+                results: result.map(str::to_owned).into_iter().collect(),
                 sort,
                 descending,
+                ..GameQuery::default()
             };
             for page in [None, Some(1), Some(2), Some(4), Some(6)] {
                 let page = page.and_then(NonZeroUsize::new);
@@ -801,6 +809,258 @@ fn game_lists_agree_with_and_without_an_index() {
 }
 
 #[test]
+fn every_page_agrees_with_and_without_an_index() {
+    const TEXTS: [&str; 12] = [
+        "",
+        "?",
+        "A",
+        "Aa, B",
+        "Aab",
+        "Åsa",
+        "Open 1",
+        "Open 12",
+        "Open 2",
+        "Zoë",
+        "a",
+        "\u{10ffff}",
+    ];
+    const DATES: [&str; 12] = [
+        "",
+        "1",
+        "18??.??.??",
+        "199?.??.??",
+        "1999",
+        "1999.12.31",
+        "2000-01-01",
+        "2000.01.01",
+        "2000.??.??",
+        "2001.02.03",
+        "????.??.??",
+        "x",
+    ];
+    let directory = Directory::new("pages").unwrap();
+    let path = directory.0.join("games");
+    let mut random = Random(77);
+    let mut games = Vec::new();
+    for _ in 0..2050 {
+        let mut text = |texts: [&'static str; 12]| texts[random.below(12)];
+        let tags = vec![
+            tag("White", text(TEXTS)),
+            tag("Black", text(TEXTS)),
+            tag("Event", text(TEXTS)),
+            tag("Date", text(DATES)),
+        ];
+        games.push(GameBuilder::new(tags, Chess::new()).finish(Outcome::Unknown));
+    }
+    grow(&path, &games, 2000).unwrap();
+    let mut plain = without_index(&path).unwrap();
+    let mut database = Database::open(&path).unwrap();
+    for sort in [
+        GameColumn::White,
+        GameColumn::Black,
+        GameColumn::Date,
+        GameColumn::Event,
+    ] {
+        for (descending, years) in [
+            (false, None),
+            (true, None),
+            (false, Some(1999..=2000)),
+            (true, Some(1999..=2000)),
+        ] {
+            let query = GameQuery {
+                years,
+                sort,
+                descending,
+                ..GameQuery::default()
+            };
+            let every_row = plain.query(&query, None).unwrap().rows;
+            assert!(every_row.len() > 600, "{}", every_row.len());
+            for page in 1..=22 {
+                let list = database.query(&query, NonZeroUsize::new(page)).unwrap();
+                let start = every_row.len().min((page - 1) * 100);
+                let end = every_row.len().min(page * 100);
+                assert_eq!(list.total, every_row.len(), "{query:?} {page}");
+                assert_eq!(list.rows, every_row[start..end], "{query:?} {page}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ratings_and_codes_agree_with_and_without_an_index() {
+    let directory = Directory::new("ratings").unwrap();
+    let path = directory.0.join("games");
+    let mut games = varied_games(700).unwrap();
+    for (index, game) in games.iter_mut().enumerate() {
+        let tags = vec![
+            tag("White", ["Åsa", "Bo", "Cy"][index % 3]),
+            tag("Date", ["1999.01.01", "2003.??.??"][index / 2 % 2]),
+            tag("ECO", ["A04", "b90/05", "E99", "C4", "?"][index % 5]),
+            tag("WhiteElo", ["2500", " 2600 ", "0", "x"][index / 2 % 4]),
+            tag("BlackElo", ["2700", "2400", "2600"][index % 3]),
+        ];
+        *game = GameBuilder::new(tags, Chess::new()).finish(game.result());
+    }
+    grow(&path, &games, 650).unwrap();
+    let mut plain = without_index(&path).unwrap();
+    let mut database = Database::open(&path).unwrap();
+    for (ratings, codes, expected) in [
+        (Some((RatedPlayers::Both, 2500..=2700)), None, 235),
+        (Some((RatedPlayers::One, 2700..=3000)), None, 234),
+        (Some((RatedPlayers::Average, 2550..=2600)), None, 176),
+        (None, Some(100..=199), 140),
+        (Some((RatedPlayers::Both, 2500..=2600)), Some(0..=199), 48),
+    ] {
+        let ranges = HeaderRanges { ratings, codes };
+        for years in [None, Some(2000..=2003)] {
+            for player in [None, Some("o".to_owned())] {
+                for sort in [GameColumn::Number, GameColumn::White] {
+                    let mut query = GameQuery {
+                        players: player.clone().into_iter().collect(),
+                        years: years.clone(),
+                        ranges: ranges.clone(),
+                        sort,
+                        descending: true,
+                        ..GameQuery::default()
+                    };
+                    let page = NonZeroUsize::new(1);
+                    let found = database.query(&query, page).unwrap();
+                    let without = plain.query(&query, page).unwrap();
+                    assert_eq!((found.total, &found.rows), (without.total, &without.rows));
+                    if years.is_none() && player.is_none() {
+                        assert_eq!(found.total, expected, "{ranges:?}");
+                    }
+                    query.ranges = HeaderRanges::default();
+                    let admit = |row: &PgnGameRow| {
+                        ranges.admit(
+                            row.eco.as_deref(),
+                            row.white_elo.as_deref(),
+                            row.black_elo.as_deref(),
+                        )
+                    };
+                    let checked = database.query_filtered(&query, page, admit).unwrap();
+                    assert_eq!((found.total, found.rows), (checked.total, checked.rows));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn combined_filters_agree_with_and_without_an_index() {
+    let directory = Directory::new("filters").unwrap();
+    let path = directory.0.join("games");
+    let mut games = varied_games(700).unwrap();
+    // Known years, and unknown ones that sort before, between and behind them.
+    let dates = [
+        "1997",
+        "2004.01.09",
+        "2003.02.??",
+        "1",
+        "2000-01-01",
+        "x",
+        "199?.??.??",
+        "9999",
+    ];
+    for (index, game) in games
+        .iter_mut()
+        .enumerate()
+        .filter(|(index, _)| index % 2 == 0)
+    {
+        let tags = vec![
+            tag(
+                "White",
+                ["\u{212a}arpov", "KARPOV", "\u{130}var", "Karp"][index / 2 % 4],
+            ),
+            tag("Black", "Åsa"),
+            tag("Date", dates[index / 8 % 8]),
+        ];
+        *game = GameBuilder::new(tags, Chess::new()).finish(game.result());
+    }
+    grow(&path, &games, 650).unwrap();
+    let mut plain = without_index(&path).unwrap();
+    let mut database = Database::open(&path).unwrap();
+    let texts = |texts: &[&str]| {
+        texts
+            .iter()
+            .map(|text| (*text).to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut matches = 0;
+    for players in [
+        &[][..],
+        &["karpov"],
+        &["KARP", "åsa"],
+        &["asa", "i"],
+        &["player 3", "bo"],
+    ] {
+        for events in [&[][..], &["and", "BREAK"]] {
+            for years in [None, Some(1998..=2003), Some(2003..=9999)] {
+                for results in [&[][..], &["1-0", "*"], &["won"]] {
+                    for sort in [
+                        GameColumn::Number,
+                        GameColumn::White,
+                        GameColumn::Result,
+                        GameColumn::Date,
+                    ] {
+                        for descending in [false, true] {
+                            let query = GameQuery {
+                                players: texts(players),
+                                events: texts(events),
+                                years: years.clone(),
+                                results: texts(results),
+                                sort,
+                                descending,
+                                ..GameQuery::default()
+                            };
+                            let rated = |row: &PgnGameRow| row.white_elo.is_none();
+                            for page in [None, Some(1), Some(3)] {
+                                let page = page.and_then(NonZeroUsize::new);
+                                let expected = plain.query(&query, page).unwrap();
+                                let found = database.query(&query, page).unwrap();
+                                assert_eq!(found.total, expected.total, "{query:?} {page:?}");
+                                assert_eq!(found.rows, expected.rows, "{query:?} {page:?}");
+                                matches += found.rows.len();
+                                let expected = plain.query_filtered(&query, page, rated).unwrap();
+                                let found = database.query_filtered(&query, page, rated).unwrap();
+                                assert_eq!(found.total, expected.total, "{query:?} {page:?}");
+                                assert_eq!(found.rows, expected.rows, "{query:?} {page:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(matches > 10_000, "{matches}");
+    // The Kelvin sign is a K for a search that ignores case.
+    let karpov = GameQuery {
+        players: texts(&["karpov"]),
+        ..GameQuery::default()
+    };
+    assert_eq!(database.query(&karpov, None).unwrap().total, 176);
+}
+
+/// Checks that a collection holds exactly these games and finds them by their positions.
+fn assert_holds(path: &Path, games: &[Game]) -> Result<()> {
+    let mut database = Database::open(path)?;
+    assert_eq!(database.game_count(), games.len() as u64);
+    for (target, games) in &occurrences(games) {
+        // Every shared position and a sample of those in one game.
+        if games.len() == 1 && games[0].row.number % 7 != 1 {
+            continue;
+        }
+        let san = games[0].next.as_ref().map(|(_, san)| san.as_str());
+        assert_answer(&database, target, games, None, 1, None);
+        assert_answer(&database, target, games, san, 1, Some(&(1990..=2003)));
+        assert_answer(&database, target, games, None, 2, None);
+    }
+    let read: Vec<_> = database.games()?.collect::<std::result::Result<_, _>>()?;
+    assert_eq!(read, games);
+    Ok(())
+}
+
+#[test]
 fn games_added_one_by_one_are_found_like_games_stored_at_once() {
     let directory = Directory::new("added").unwrap();
     let path = directory.0.join("games");
@@ -812,25 +1072,44 @@ fn games_added_one_by_one_are_found_like_games_stored_at_once() {
         if ![127, 128, 420].contains(&count) {
             continue;
         }
-        let mut database = Database::open(&path).unwrap();
-        assert_eq!(database.game_count(), number);
-        for (target, games) in &occurrences(&games[..count]) {
-            // Every shared position and a sample of those in one game.
-            if games.len() == 1 && games[0].row.number % 7 != 1 {
-                continue;
-            }
-            let san = games[0].next.as_ref().map(|(_, san)| san.as_str());
-            assert_answer(&database, target, games, None, 1, None);
-            assert_answer(&database, target, games, san, 1, Some(&(1990..=2003)));
-            assert_answer(&database, target, games, None, 2, None);
-        }
-        let read: Vec<_> = database
-            .games()
-            .unwrap()
-            .collect::<std::result::Result<_, _>>()
-            .unwrap();
-        assert_eq!(read, games[..count]);
+        assert_holds(&path, &games[..count]).unwrap();
     }
+}
+
+#[test]
+fn a_replaced_game_is_found_like_one_that_was_stored_there_at_once() {
+    let directory = Directory::new("replaced").unwrap();
+    let path = directory.0.join("games");
+    let mut games = varied_games(604).unwrap();
+    let others = games.split_off(600);
+    // Two indexes and a few games without one.
+    grow(&path, &games, 400).unwrap();
+    assert_eq!(indexes(&fs::read(&path).unwrap()).len(), 2);
+    let mut snapshot = Database::open(&path).unwrap();
+    let before = games.clone();
+    for (place, other) in [599, 400, 399, 1].into_iter().zip(others) {
+        let number = NonZeroU64::new(place as u64 + 1).unwrap();
+        let replaced = replace_database_game(&path, number, &other, &games[place]).unwrap();
+        assert_eq!(replaced.number, number.get());
+        assert!(replaced.sync_error.is_none());
+        games[place] = other;
+        assert_holds(&path, &games).unwrap();
+        assert_ne!(indexes(&fs::read(&path).unwrap()), []);
+        let database = Database::open(&path).unwrap();
+        database.verify().unwrap();
+        let from: Vec<_> = database
+            .games_starting_at(number)
+            .unwrap()
+            .map(|game| game.unwrap())
+            .collect();
+        assert_eq!(from, games[place..]);
+    }
+    let kept: Vec<_> = snapshot
+        .games()
+        .unwrap()
+        .map(|game| game.unwrap())
+        .collect();
+    assert_eq!(kept, before);
 }
 
 #[test]
@@ -862,6 +1141,16 @@ fn an_append_leaves_the_bytes_of_the_other_games_alone() {
         .map(|game| game.unwrap())
         .collect();
     assert_eq!(kept, games[..600]);
+    for number in [1, 2, 128, 130, 599, 600, 601, 900] {
+        let first = NonZeroU64::new(number).unwrap();
+        let read: Vec<_> = snapshot
+            .games_starting_at(first)
+            .unwrap()
+            .map(|game| game.unwrap())
+            .collect();
+        let start = usize::try_from(number - 1).unwrap().min(600);
+        assert_eq!(read, games[start..600]);
+    }
     let current = Database::open(&path).unwrap();
     assert_eq!(current.game_count(), 700);
     assert_eq!(
@@ -890,7 +1179,7 @@ fn damage_never_changes_an_answer() {
     let targets = ["e4", "d4", "d4 d5", "e4 e5 Nf3"].map(|moves| after(moves).unwrap());
     let years = 2000..=2002;
     let by_name = GameQuery {
-        player: Some("er 5".to_owned()),
+        players: vec!["er 5".to_owned()],
         ..GameQuery::default()
     };
     let answers = |database: &Database| {
@@ -1035,7 +1324,7 @@ fn a_collection_has_the_documented_layout() {
     let path = directory.0.join("games");
     store(&path, &varied_games(128).unwrap()).unwrap();
     let mut bytes = fs::read(&path).unwrap();
-    assert_eq!(bytes[..12], *b"ZOBRIST\0\x02\0\0\0");
+    assert_eq!(bytes[..12], *b"ZOBRIST\0\x03\0\0\0");
     let state = u64::from_le_bytes(bytes[12..20].try_into().unwrap());
     let state = usize::try_from(state).unwrap();
     assert_eq!(bytes.len(), state + 44 + 60 + 16);
@@ -1046,6 +1335,273 @@ fn a_collection_has_the_documented_layout() {
     // Raise the format version whenever this changes.
     assert_eq!(
         (bytes.len(), crc32fast::hash(&bytes)),
-        (30386, 1_619_797_027)
+        (32132, 2_130_862_087)
     );
+}
+
+#[test]
+fn annotated_games_are_found_with_and_without_an_index() {
+    let directory = Directory::new("annotated").unwrap();
+    let path = directory.0.join("games");
+    let mut games = varied_games(700).unwrap();
+    for (index, game) in games.iter_mut().enumerate() {
+        if index % 7 == 3 {
+            let mut annotated = GameBuilder::new(vec![tag("White", "Bo")], Chess::new());
+            annotated.play("e4".parse().unwrap()).unwrap();
+            annotated.annotate(AnnotationSymbol(4)).unwrap();
+            annotated.comment("[%cal Ge2e4] A rare\nblunder".to_owned());
+            annotated.play("e5".parse().unwrap()).unwrap();
+            annotated.begin_variation().unwrap();
+            annotated.play("c5".parse().unwrap()).unwrap();
+            annotated.annotate(AnnotationSymbol::NOVELTY).unwrap();
+            annotated.end_variation();
+            // The file marks this comment, because it stands before its move.
+            annotated.comment("[%zobrist literal] quoted".to_owned());
+            *game = annotated.finish(WHITE.into());
+        }
+    }
+    grow(&path, &games, 650).unwrap();
+    let every = |number: u64| number % 7 == 4;
+    let none = |_| false;
+    for (query, expected) in [
+        (
+            AnnotationQuery {
+                text: "a RARE blunder".to_owned(),
+                ..AnnotationQuery::default()
+            },
+            &every as &dyn Fn(u64) -> bool,
+        ),
+        (
+            AnnotationQuery {
+                text: "cal".to_owned(),
+                ..AnnotationQuery::default()
+            },
+            &none,
+        ),
+        (
+            AnnotationQuery {
+                text: "zobrist literal".to_owned(),
+                ..AnnotationQuery::default()
+            },
+            &every,
+        ),
+        (
+            AnnotationQuery {
+                kinds: vec![
+                    AnnotationKind::Comment,
+                    AnnotationKind::Variation,
+                    AnnotationKind::Shape,
+                    AnnotationKind::Novelty,
+                ],
+                symbols: vec![AnnotationSymbol(2), AnnotationSymbol(4)],
+                ..AnnotationQuery::default()
+            },
+            &every,
+        ),
+        (
+            AnnotationQuery {
+                symbols: vec![AnnotationSymbol(2)],
+                ..AnnotationQuery::default()
+            },
+            &none,
+        ),
+    ] {
+        for database in [
+            Database::open(&path).unwrap(),
+            without_index(&path).unwrap(),
+        ] {
+            // The second and third question add games to what the first one read.
+            for rows in [&[1, 5][..], &[0, 1, 2, 3], &[0, 1, 2, 3, 4, 5, 6]] {
+                let among = |row: &PgnGameRow| rows.contains(&(row.number % 7));
+                let found = database.annotated_games(&query, among).unwrap();
+                for number in 1..=700 {
+                    if rows.contains(&(number % 7)) {
+                        let found = found.contains(number);
+                        assert_eq!(found, expected(number), "{query:?} {number}");
+                    }
+                }
+                assert!(!found.contains(701));
+            }
+        }
+    }
+}
+
+#[test]
+fn games_with_a_material_are_found_with_and_without_an_index() {
+    let directory = Directory::new("material").unwrap();
+    let path = directory.0.join("games");
+    let games = varied_games(700).unwrap();
+    grow(&path, &games, 650).unwrap();
+    let any = || SideMaterial {
+        queens: 0..=9,
+        rooks: 0..=9,
+        bishops: 0..=9,
+        knights: 0..=9,
+        pawns: 0..=9,
+    };
+    let query = |positions| MaterialQuery {
+        white: SideMaterial {
+            pawns: 7..=7,
+            ..any()
+        },
+        black: SideMaterial {
+            knights: 0..=1,
+            ..any()
+        },
+        bishops: None,
+        reversed: true,
+        positions: NonZeroUsize::new(positions).unwrap(),
+    };
+    let mut matches = 0;
+    for positions in [1, 4] {
+        let expected = games.iter().map(|game| {
+            let start = game.start_position().clone();
+            let after = game.steps().map(|step| step.position_after());
+            let mut in_a_row = 0;
+            std::iter::once(start).chain(after).any(|position| {
+                let count = |side: Color| {
+                    let own = position.board().by_color(side);
+                    let pawns = (position.board().pawns() & own).count();
+                    (pawns, (position.board().knights() & own).count())
+                };
+                let [white, black] = [count(Color::White), count(Color::Black)];
+                let fits = white.0 == 7 && black.1 < 2 || black.0 == 7 && white.1 < 2;
+                in_a_row = if fits { in_a_row + 1 } else { 0 };
+                in_a_row == positions
+            })
+        });
+        let expected: Vec<bool> = expected.collect();
+        matches += expected.iter().filter(|matches| **matches).count();
+        for database in [
+            Database::open(&path).unwrap(),
+            without_index(&path).unwrap(),
+        ] {
+            for first in [500, 1] {
+                let among = |row: &PgnGameRow| row.number >= first;
+                let found = database
+                    .games_with_material(&query(positions), among)
+                    .unwrap();
+                for (number, expected) in (1..).zip(&expected) {
+                    if number >= first {
+                        assert_eq!(found.contains(number), *expected, "game {number}");
+                    }
+                }
+            }
+        }
+    }
+    assert!((50..1350).contains(&matches), "{matches}");
+}
+
+#[test]
+fn games_with_pieces_on_their_squares_are_found_with_and_without_an_index() {
+    let directory = Directory::new("placement").unwrap();
+    let path = directory.0.join("games");
+    let games = varied_games(700).unwrap();
+    grow(&path, &games, 650).unwrap();
+    let boards: Vec<Vec<Board>> = games
+        .iter()
+        .map(|game| {
+            let after = game.steps().map(|step| step.position_after());
+            std::iter::once(game.start_position().clone())
+                .chain(after)
+                .map(|position| position.board().clone())
+                .collect()
+        })
+        .collect();
+    let late = boards[99].last().unwrap().clone();
+    let few = {
+        let mut pieces = Board::empty();
+        for (square, piece) in late.iter().step_by(5) {
+            pieces.set_piece_at(square, piece);
+        }
+        pieces
+    };
+    for (pieces, exact) in [(few, false), (late, true)] {
+        for reversed in [false, true] {
+            let mut wanted = vec![pieces.clone()];
+            if reversed {
+                wanted.push(pieces.clone().into_mirrored());
+            }
+            let expected: Vec<bool> = boards
+                .iter()
+                .map(|boards| {
+                    boards.iter().any(|board| {
+                        wanted.iter().any(|wanted| {
+                            let stands = |(square, piece)| board.piece_at(square) == Some(piece);
+                            wanted.iter().all(stands) && (!exact || wanted == board)
+                        })
+                    })
+                })
+                .collect();
+            assert!(expected[99]);
+            assert!(expected.contains(&false));
+            let query = PlacementQuery {
+                pieces: pieces.clone(),
+                exact,
+                reversed,
+            };
+            for database in [
+                Database::open(&path).unwrap(),
+                without_index(&path).unwrap(),
+            ] {
+                for first in [500, 1] {
+                    let among = |row: &PgnGameRow| row.number >= first;
+                    let found = database.games_with_placement(&query, among).unwrap();
+                    for (number, expected) in (1..).zip(&expected) {
+                        if number >= first {
+                            assert_eq!(found.contains(number), *expected, "game {number}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_changed_byte_of_an_index_is_reported_wherever_it_lies() {
+    let directory = Directory::new("verified").unwrap();
+    let path = directory.0.join("games");
+    let games = varied_games(604).unwrap();
+    grow(&path, &games, 400).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let ranges = indexes(&bytes);
+    assert_eq!(ranges.len(), 2);
+    assert!(Database::open(&path).unwrap().verify_index().is_ok());
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    // Every byte would take minutes. The step is a prime, so that it meets all kinds of regions.
+    for place in ranges.into_iter().flat_map(|range| range.step_by(97)) {
+        write_at(&file, &[bytes[place] ^ 1], place).unwrap();
+        let database = Database::open(&path).unwrap();
+        let checked = database.verify_index();
+        assert!(matches!(checked, Err(OpenError::Damaged)), "byte {place}");
+        write_at(&file, &[bytes[place]], place).unwrap();
+    }
+    let database = Database::open(&path).unwrap();
+    assert!(database.verify_index().is_ok());
+    assert!(database.verify().is_ok());
+}
+
+#[test]
+fn a_missing_index_is_reported_only_for_many_games() {
+    let directory = Directory::new("missing").unwrap();
+    for (count, is_sound) in [(127, true), (128, false)] {
+        let path = directory.0.join(count.to_string());
+        store(&path, &varied_games(count).unwrap()).unwrap();
+        assert!(Database::open(&path).unwrap().verify_index().is_ok());
+        let mut bytes = fs::read(&path).unwrap();
+        let state = usize::from_le_bytes(array::from_fn(|index| bytes[12 + index]));
+        let stored = indexes(&bytes).len();
+        // The newest state names no index any more.
+        bytes[state + 40..state + 44].fill(0);
+        bytes.truncate(bytes.len() - 16 * stored);
+        let length = u32::try_from(bytes.len() - state).unwrap();
+        bytes[20..24].copy_from_slice(&length.to_le_bytes());
+        let checksum = crc32fast::hash(&bytes[state..]);
+        bytes[24..28].copy_from_slice(&checksum.to_le_bytes());
+        fs::write(&path, bytes).unwrap();
+        let database = Database::open(&path).unwrap();
+        assert!(database.verify().is_ok());
+        assert_eq!(database.verify_index().is_ok(), is_sound);
+    }
 }

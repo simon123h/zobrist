@@ -83,7 +83,7 @@ export function ChessBaseImport({
       }}
     >
       <h2 id={heading} className={title}>
-        {stage.kind === "Done" ? "Collection added" : "Import ChessBase"}
+        {stage.kind === "Done" ? "Database added" : "Import ChessBase"}
       </h2>
       {stage.kind === "Failed" && (
         <p className={`${refusal} ${pathText}`} role="alert">
@@ -94,7 +94,7 @@ export function ChessBaseImport({
         <dl className={pathText}>
           <dt>Source</dt>
           <dd>{stage.choice.source}</dd>
-          <dt>New collection</dt>
+          <dt>New database</dt>
           <dd>{stage.choice.destination}</dd>
           <dt>Audit report</dt>
           <dd>{stage.choice.destination}.report.jsonl</dd>

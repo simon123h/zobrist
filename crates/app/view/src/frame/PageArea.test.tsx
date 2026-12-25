@@ -1,4 +1,4 @@
-import { Bot } from "lucide-react";
+import { Info } from "lucide-react";
 import {
   Children,
   type EffectCallback,
@@ -8,7 +8,11 @@ import {
 import { renderToStaticMarkup } from "react-dom/server";
 import { prerender } from "react-dom/static";
 import { afterEach, expect, test, vi } from "vitest";
-import { BoardSettingsProvider } from "../board/BoardSettings";
+import {
+  BoardSettingsForm,
+  BoardSettingsProvider,
+} from "../board/BoardSettings";
+import { Answered, Site } from "../component";
 import { components } from "../components/list";
 import type { FileCollection } from "../generated/FileCollection";
 import { IconBar, pageEntry } from "./IconBar";
@@ -25,6 +29,8 @@ const ask = vi.hoisted(() =>
           boardPalette: "ocean",
           showCoordinates: true,
           pieceSize: 100,
+          markRepertoire: true,
+          ratedMoves: "outsideRepertoire",
         },
       };
     return {};
@@ -163,7 +169,21 @@ test("Files waits for the first PGN list even when the database list is empty", 
     entries: [{ kind: "File", name: "League.pgn", path: "/League.pgn" }],
   });
   await vi.waitFor(() => expect(render()).toContain("League.pgn"));
-  expect(render()).toContain('aria-label="Open library folder"');
+  expect(render()).toContain('aria-label="Files"');
+});
+
+test("Files promises something for today only where a page can have it", () => {
+  const pages = libraryPages();
+  const render = (shown: typeof pages) =>
+    renderToStaticMarkup(
+      <PageArea page="Home" tabs={[]} change={vi.fn()} pages={shown} />,
+    );
+  expect(render(pages)).toContain("For you today");
+  const files = render(
+    pages.filter(({ component }) => component.name === "Files"),
+  );
+  expect(files).toContain("Start a new game");
+  expect(files).not.toContain("For you today");
 });
 
 test("Opening repertoire lists assigned databases by color and uses their saved names", async () => {
@@ -207,13 +227,18 @@ test("Opening repertoire lists assigned databases by color and uses their saved 
     return render();
   };
   expect(await load({})).toContain("Use as");
-  expect(await load({ "/London": { role: "WhiteRepertoire" } })).toContain(
+  expect(await load({ "/London": { uses: ["WhiteRepertoire"] } })).toContain(
     "Use as → Black repertoire",
   );
+  const both = await load({
+    "/London": { uses: ["WhiteRepertoire", "BlackRepertoire"] },
+  });
+  expect(both).toMatch(/Repertoire for both colours.*London/);
+  expect(both).not.toContain("Use as");
   const page = await load({
-    "/Club": { role: "MyGames" },
-    "/London": { role: "WhiteRepertoire", title: "Queen pawn" },
-    "/French": { role: "BlackRepertoire" },
+    "/Club": { uses: ["MyGames"] },
+    "/London": { uses: ["WhiteRepertoire"], title: "Queen pawn" },
+    "/French": { uses: ["BlackRepertoire"] },
   });
   expect(page).toMatch(
     /White repertoire.*Queen pawn.*Black repertoire.*French/,
@@ -226,6 +251,7 @@ test("Opening repertoire lists assigned databases by color and uses their saved 
 
 function iconBarCommands() {
   return {
+    onAssistant: vi.fn(),
     onChoose: vi.fn(),
     onOpen: vi.fn(),
     onDrag: vi.fn(),
@@ -234,10 +260,15 @@ function iconBarCommands() {
   };
 }
 
-test("Assistant stands directly above User in both sidebar sizes", () => {
+test("Feedback and Assistant stand directly above User in both sidebar sizes", () => {
   for (const open of [true, false]) {
     const bar = renderToStaticMarkup(
-      <IconBar open={open} currentPage="Assistant" {...iconBarCommands()} />,
+      <IconBar
+        open={open}
+        currentPage="User"
+        assistantOpen
+        {...iconBarCommands()}
+      />,
     );
     const labels = [...bar.matchAll(/<button[^>]* aria-label="([^"]+)"/g)];
     expect(labels.map((match) => match[1])).toEqual([
@@ -247,19 +278,48 @@ test("Assistant stands directly above User in both sidebar sizes", () => {
       "Opening repertoire",
       "My games",
       "Tactics",
+      "Feedback",
       "Assistant",
       "User",
       "Settings",
     ]);
     expect(bar).toContain(
       open
-        ? 'aria-label="Assistant" aria-current="page"'
-        : 'aria-label="Assistant" title="Assistant" aria-current="page"',
+        ? 'aria-label="Assistant" aria-haspopup="dialog" aria-expanded="true"'
+        : 'aria-label="Assistant" title="Assistant" aria-haspopup="dialog" aria-expanded="true"',
     );
   }
 });
 
-test("the Assistant entry opens its page from a click or a key at either width, and Ctrl asks for a tab of its own", () => {
+test("the website hides a page from an account that may not open it, and only that page", () => {
+  const entries = (pages: { Feedback: string; Engines?: null }) =>
+    [
+      ...renderToStaticMarkup(
+        <Site value={{ pages, settings: {} }}>
+          <IconBar
+            open={false}
+            currentPage="User"
+            assistantOpen={false}
+            {...iconBarCommands()}
+          />
+        </Site>,
+      ).matchAll(/<button[^>]* aria-label="([^"]+)"/g),
+    ].map(([, name]) => name);
+  expect(entries({ Feedback: "Send it to us" })).toContain("Engines");
+  expect(entries({ Feedback: "Send it to us", Engines: null })).toEqual([
+    "Files",
+    "Events",
+    "Opening repertoire",
+    "My games",
+    "Tactics",
+    "Feedback",
+    "Assistant",
+    "User",
+    "Settings",
+  ]);
+});
+
+test("the Assistant entry opens its window from a click or a key at either width, and never a page", () => {
   for (const open of [true, false]) {
     const commands = iconBarCommands();
     type Entry = {
@@ -268,7 +328,12 @@ test("the Assistant entry opens its page from a click or a key at either width, 
       onClick: (event: { ctrlKey: boolean; metaKey: boolean }) => void;
     };
     function Bar() {
-      const bar = IconBar({ open, currentPage: "User", ...commands });
+      const bar = IconBar({
+        open,
+        currentPage: "User",
+        assistantOpen: false,
+        ...commands,
+      });
       const assistant = Children.toArray(bar.props.children)
         .flatMap((group) =>
           isValidElement<{ children: ReactNode }>(group)
@@ -286,44 +351,38 @@ test("the Assistant entry opens its page from a click or a key at either width, 
       expect(assistant.type).toBe("button");
       expect(assistant.props.type).toBe("button");
       assistant.props.onClick({ ctrlKey: false, metaKey: false });
-      expect(commands.onChoose.mock.calls).toEqual([["Assistant"]]);
-      expect(commands.onOpen).not.toHaveBeenCalled();
+      expect(commands.onAssistant).toHaveBeenCalledTimes(1);
       assistant.props.onClick({ ctrlKey: true, metaKey: false });
-      expect(commands.onOpen.mock.calls).toEqual([["Assistant"]]);
-      expect(commands.onChoose.mock.calls).toEqual([["Assistant"]]);
+      expect(commands.onAssistant).toHaveBeenCalledTimes(2);
+      expect(commands.onChoose).not.toHaveBeenCalled();
+      expect(commands.onOpen).not.toHaveBeenCalled();
       return null;
     }
     renderToStaticMarkup(<Bar />);
   }
 });
 
-test("the Assistant page opens on an empty feedback form under its own heading, its tab and its entry name it, and Tactics is still to come", () => {
-  expect(pageEntry("Assistant")).toEqual({
-    page: "Assistant",
-    icon: Bot,
-    name: "Assistant",
+test("the Feedback page opens on an empty feedback form under its own heading, and its tab and its entry name it", () => {
+  expect(pageEntry("Feedback")).toEqual({
+    page: "Feedback",
+    icon: Info,
+    name: "Feedback",
   });
-  const render = (page: "Assistant" | "Tactics") =>
-    renderToStaticMarkup(
-      <PageArea
-        page={page}
-        active
-        tabs={[]}
-        change={vi.fn()}
-        pages={libraryPages()}
-      />,
-    );
-  const assistant = render("Assistant");
-  expect(assistant).toMatch(
-    /^<main[^>]*data-section="Assistant"[^>]*><h1[^>]*>Assistant<\/h1><section[^>]*><h2[^>]*>Beta feedback<\/h2>.*<\/section><\/main>$/,
+  const feedback = renderToStaticMarkup(
+    <PageArea
+      page="Feedback"
+      active
+      tabs={[]}
+      change={vi.fn()}
+      pages={libraryPages()}
+    />,
   );
-  expect(assistant.match(/<textarea[^>]*><\/textarea>/g)).toHaveLength(2);
-  expect(assistant).toMatch(
+  expect(feedback).toMatch(
+    /^<main[^>]*data-section="Feedback"[^>]*><h1[^>]*>Feedback<\/h1><section[^>]*><h2[^>]*>Beta feedback<\/h2>.*<\/section><\/main>$/,
+  );
+  expect(feedback.match(/<textarea[^>]*><\/textarea>/g)).toHaveLength(2);
+  expect(feedback).toMatch(
     /<button type="button" class="actionButton" disabled="">.*Copy feedback<\/button>/,
-  );
-  expect(assistant).not.toContain("Coming soon");
-  expect(render("Tactics")).toMatch(
-    /^<main[^>]*data-section="Tactics"[^>]*><h1[^>]*>Tactics<\/h1><p[^>]*>Coming soon<\/p><\/main>$/,
   );
 });
 
@@ -380,8 +439,10 @@ test("Settings opens on Board appearance and keeps the other categories mounted 
   ).toEqual([
     ["Board appearance", ' aria-current="true"'],
     ["Theme", ""],
+    ["Sidebar", ""],
     ["Keyboard shortcuts", ""],
     ["Local library", ""],
+    ["Endgame tablebases", ""],
     ["About", ""],
   ]);
   expect(page).toMatch(/<div><section [^>]*aria-label="Board appearance">/);
@@ -401,7 +462,78 @@ test("Settings opens on Board appearance and keeps the other categories mounted 
   expect(page).toMatch(
     /<div hidden=""><section [^>]*aria-label="About"><h2>About<\/h2>.*zobrist <!-- -->1\.2\.3<\/p>/,
   );
-  expect(page.match(/ hidden=""/g)).toHaveLength(4);
+  expect(page.match(/ hidden=""/g)).toHaveLength(6);
+  expect(page).toMatch(
+    /<div hidden=""><section [^>]*aria-label="Sidebar"><h2>Sidebar<\/h2>.*<input type="checkbox"\/>Open the sidebar when Zobrist starts<\/label>/,
+  );
+});
+
+test("the website adds its own settings, leaves out those for files of the computer and brings its own Feedback", async () => {
+  const pages = (page: "Settings" | "Feedback") => (
+    <PageArea page={page} tabs={[]} change={vi.fn()} pages={[]} />
+  );
+  const { prelude } = await prerender(
+    <BoardSettingsProvider>
+      <Answered value={() => false}>
+        <Site
+          value={{
+            pages: { Feedback: <p>Send it to us</p> },
+            settings: { Privacy: <p>What Zobrist records</p> },
+          }}
+        >
+          {pages("Settings")}
+          {pages("Feedback")}
+        </Site>
+      </Answered>
+    </BoardSettingsProvider>,
+  );
+  const page = await new Response(prelude).text();
+  expect(
+    [...page.matchAll(/<li><button type="button"[^>]*>([^<]+)</g)].map(
+      ([, name]) => name,
+    ),
+  ).toEqual([
+    "Board appearance",
+    "Theme",
+    "Sidebar",
+    "Keyboard shortcuts",
+    "Privacy",
+    "About",
+  ]);
+  expect(page).toContain('<div hidden=""><p>What Zobrist records</p></div>');
+  expect(page).toContain("Feedback</h1><p>Send it to us</p></main>");
+});
+
+test("a window without move hints leaves out their switches", () => {
+  const form = (moveHints?: boolean) =>
+    renderToStaticMarkup(
+      <BoardSettingsProvider>
+        <BoardSettingsForm {...(moveHints !== undefined && { moveHints })} />
+      </BoardSettingsProvider>,
+    );
+  for (const name of ["Opening repertoire", "Live analysis"]) {
+    expect(form()).toContain(`${name}</legend>`);
+    expect(form(false)).not.toContain(name);
+  }
+  expect(form(false)).toContain("Show coordinates");
+});
+
+test("board settings show only the move hints that have an answer", () => {
+  const form = (answers: string[]) =>
+    renderToStaticMarkup(
+      <Answered value={(type) => answers.includes(type)}>
+        <BoardSettingsProvider>
+          <BoardSettingsForm />
+        </BoardSettingsProvider>
+      </Answered>,
+    );
+  expect(form([])).not.toMatch(/(Opening repertoire|Live analysis)<\/legend>/);
+  const repertoire = form(["RepertoireMoves"]);
+  expect(repertoire).toContain("Opening repertoire</legend>");
+  expect(repertoire).not.toContain("Live analysis</legend>");
+  const live = form(["LiveAnalysis"]);
+  expect(live).toContain("Live analysis</legend>");
+  expect(live).not.toContain("Opening repertoire</legend>");
 });
 
 function savedProfile(saved: Record<string, string>) {

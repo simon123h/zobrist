@@ -7,6 +7,7 @@ import {
   applyPosition,
   type Change,
   type PositionPanelState,
+  pastedText,
   type Tab,
 } from "./tabs";
 
@@ -78,7 +79,7 @@ export function PositionPanel({
           else refuse("This FEN does not describe a legal position.");
           return;
         }
-        const { opened } = await ask({ type: "OpenPgnText", text });
+        const { opened, further } = await ask({ type: "OpenPgnText", text });
         if (!opened) {
           refuse(
             combined
@@ -100,6 +101,7 @@ export function PositionPanel({
           game: opened.game,
           picture: opened.picture,
           openingProblem: opened.problem,
+          pasted: pastedText(text, further),
         });
       } catch (error) {
         refuse(errorText(error));

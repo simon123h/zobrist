@@ -1,0 +1,115 @@
+name: test-build
+run-name: test-build ${{ inputs.name }}
+
+# Builds the app from any branch, to try a change before it is merged. The app gets a name, a program
+# and a data folder of its own, so it stands beside an installed zobrist. It is never released.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to build
+        required: true
+      name:
+        description: Short name of the test, in small letters, digits and hyphens
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/test-build.yml
+      - scripts/check-release.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.branch || github.ref }}-${{ inputs.name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: test build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The same systems as in release.yml.
+          - { os: ubuntu-24.04, bundle: target/release/bundle/appimage/*.AppImage }
+          - os: macos-latest
+            bundle: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            arguments: --target universal-apple-darwin
+          - { os: windows-latest, bundle: target/release/bundle/nsis/*-setup.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Empty on a pull request, which checks out the pull request.
+          ref: ${{ inputs.branch && format('refs/heads/{0}', inputs.branch) }}
+          persist-credentials: false
+      # Installers look for a running program by its name, so the test needs a name there as well.
+      - name: Name the app after the test
+        shell: bash
+        run: |
+          if ! [[ "$NAME" =~ ^[a-z][a-z0-9-]{0,40}$ ]]; then
+            echo "::error::Name the test with small letters, digits and hyphens, such as sign-in."
+            exit 1
+          fi
+          jq --arg name "$NAME" '{
+            productName: "Zobrist Test \($name)",
+            mainBinaryName: "zobrist-test-\($name)",
+            identifier: "io.github.echo8134.zobrist-test.\($name).nightly",
+            app: { windows: [.app.windows[] | .title = "Zobrist Test \($name)"] }
+          }' crates/app/tauri.conf.json > "$RUNNER_TEMP/test.json"
+          cat "$RUNNER_TEMP/test.json"
+        env:
+          NAME: ${{ inputs.name || 'pull-request' }}
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          # A run from main would leave the build of another branch in the cache of main.
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: crates/app/view/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: crates/app/view/package.json
+      - name: Install the libraries that Tauri links on Linux, and the tools of the check
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libdbus-1-dev xvfb openbox wmctrl imagemagick
+      - if: runner.os == 'macOS'
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: pnpm --dir crates/app/view install --frozen-lockfile
+      - run: pnpm --dir crates/app/view build
+      - name: Build the app
+        shell: bash
+        working-directory: crates/app
+        run: view/node_modules/.bin/tauri build --config "$RUNNER_TEMP/test.json" ${{ matrix.arguments }}
+      - name: Collect the file of the app
+        shell: bash
+        run: |
+          mkdir test-files
+          cp ${{ matrix.bundle }} test-files/
+      # A chosen branch can hold an older check, and someone tries that app by hand anyway.
+      - name: Start the app from its file
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          check=(python3 scripts/check-release.py "$RUNNER_TEMP/test.json" test-files/* started-app.png)
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" \
+              bash -c 'openbox & "$@"' check "${check[@]}"
+          else
+            "${check[@]}"
+          fi
+      # Everyone with a GitHub account can download this while it is there.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-${{ inputs.name || 'pull-request' }}-${{ runner.os }}
+          path: test-files/
+          if-no-files-found: error
+          retention-days: 3

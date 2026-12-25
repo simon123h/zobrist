@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { DatabaseGameQuery } from "../../generated/DatabaseGameQuery";
 import type { DatabaseNameQuery } from "../../generated/DatabaseNameQuery";
+import type { PreparationQuery } from "../../generated/PreparationQuery";
 import type { Response } from "../../generated/Response";
 import { ask, errorText } from "../../ipc";
 
 export type GamePage = Extract<Response, { type: "ListDatabaseGames" }>;
 type NamePage = Extract<Response, { type: "ListDatabaseNames" }>;
+type Preparation = Extract<Response, { type: "PreparePlayer" }>;
 
 type Answer<Query, Page> = {
   path: string;
@@ -61,6 +63,10 @@ const readGames = (path: string, query: DatabaseGameQuery): Promise<GamePage> =>
   ask({ type: "ListDatabaseGames", path, query });
 const readNames = (path: string, query: DatabaseNameQuery): Promise<NamePage> =>
   ask({ type: "ListDatabaseNames", path, query });
+const readPreparation = (
+  path: string,
+  query: PreparationQuery,
+): Promise<Preparation> => ask({ type: "PreparePlayer", path, query });
 
 /** The games of a query. Without one the last answer stays. */
 export function useGamePage(
@@ -78,4 +84,13 @@ export function useNamePage(
   refresh: number,
 ) {
   return usePage(path, query, refresh, readNames);
+}
+
+/** The openings of one player. Without a query the last answer stays. */
+export function usePreparation(
+  path: string,
+  query: PreparationQuery | null,
+  refresh: number,
+) {
+  return usePage(path, query, refresh, readPreparation);
 }

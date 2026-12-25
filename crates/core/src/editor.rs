@@ -7,10 +7,12 @@ use shakmaty::{
 };
 
 use crate::comment::Evaluation;
+use crate::ending::Ending;
 use crate::game::{
-    AnnotationSymbol, Game, GameBuilder, Line, MAX_VARIATION_DEPTH, MainLine, Move, Node, Step,
-    Steps, Tag,
+    AnnotationSymbol, Game, GameBuilder, Line, MAX_VARIATION_DEPTH, MainLine, Move, MoveError,
+    Node, Step, Steps, Tag,
 };
+use crate::openings::{Opening, opening_at};
 use crate::pgn::{escaped_tag_value, validate_comment};
 use crate::shapes::{self, Shapes};
 
@@ -103,6 +105,17 @@ pub enum PlayError {
     /// No legal move matches the given squares and promotion.
     IllegalMove,
     /// A new variation here would exceed [`MAX_VARIATION_DEPTH`].
+    TooDeep,
+}
+
+/// Why [`GameEditor::insert_game`] refused a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertGameError {
+    /// The game starts from another position and never reaches the current one.
+    NeverMeets,
+    /// The game passes a turn, which no played game does.
+    NullMove,
+    /// A new variation would exceed [`MAX_VARIATION_DEPTH`].
     TooDeep,
 }
 
@@ -278,6 +291,20 @@ struct EditorState {
     game: Game,
     place: Place,
     position: Chess,
+    marked: Vec<MarkedMistake>,
+}
+
+/// What [`GameEditor::mark_mistake`] added to a game.
+#[derive(Clone, Debug)]
+struct MarkedMistake {
+    /// The main line up to the marked move, because another line can have the same move there.
+    moves: Vec<Move>,
+    /// Absent if the move already had a judgement.
+    symbol: Option<MoveSymbol>,
+    better: Vec<shakmaty::Move>,
+    /// How many moves of the better line the game already had.
+    known: usize,
+    evaluation: Option<Evaluation>,
 }
 
 /// Owns a game, the current place, and the changes that can be undone or redone.
@@ -298,6 +325,16 @@ impl GameEditor {
             edit_revision: 0,
             previous: Vec::new(),
             undone: Vec::new(),
+        }
+    }
+
+    /// Opens the game at its start position in the place of an editor that is lost. The count of
+    /// the changes goes on, so it never names two different states of the game.
+    #[must_use]
+    pub fn counting_from(game: Game, edit_revision: usize) -> Self {
+        Self {
+            edit_revision,
+            ..Self::new(game)
         }
     }
 
@@ -326,6 +363,17 @@ impl GameEditor {
         };
         self.undone.push(mem::replace(&mut self.current, previous));
         self.edit_revision = self.edit_revision.strict_add(1);
+        true
+    }
+
+    /// Undoes the last change as if nobody had made it. Its count goes back too, and there is
+    /// nothing to redo. Returns whether a state was restored.
+    pub fn forget_last_change(&mut self) -> bool {
+        let Some(previous) = self.previous.pop() else {
+            return false;
+        };
+        self.current = previous;
+        self.edit_revision = self.edit_revision.strict_sub(1);
         true
     }
 
@@ -389,6 +437,39 @@ impl GameEditor {
                 Continuation::at(line, &self.place().0, |node| moves.push(node.played()));
         }
         moves
+    }
+
+    /// A new game with these tags that begins with the moves to the current place. It also takes
+    /// over the tags that explain the start position, and neither comments nor variations.
+    pub fn branch_off(&self, mut tags: Vec<Tag>) -> Result<Game, MoveError> {
+        let setup = |tag: &&Tag| matches!(tag.name.as_str(), "Variant" | "SetUp" | "FEN");
+        tags.extend(self.game().tags().iter().filter(setup).cloned());
+        let mut game = GameBuilder::new(tags, self.game().start_position().clone());
+        for played in self.moves_to_place() {
+            game.append_move(played)?;
+        }
+        Ok(game.finish(Outcome::Unknown))
+    }
+
+    /// Why the game is over at the current place, if the rules end it there.
+    #[must_use]
+    pub fn ending(&self) -> Option<Ending> {
+        Ending::after(self.game().start_position(), &self.moves_to_place())
+    }
+
+    /// The opening of the current position, or else of the last named position on the way to it.
+    #[must_use]
+    pub fn opening(&self) -> Option<Opening> {
+        let mut position = self.game().start_position().clone();
+        let mut opening = opening_at(&position);
+        if let MainLine::Moves(line) = self.game().main_line() {
+            // The editor only stores a place after it has successfully walked that path.
+            let _continuation = Continuation::at(line, &self.place().0, |node| {
+                node.replay(&mut position);
+                opening = opening_at(&position).or(opening);
+            });
+        }
+        opening
     }
 
     /// Walks the main line from the start. Each move gives its place and nested variations.
@@ -462,6 +543,62 @@ impl GameEditor {
         next.place.clone_from(&self.current.place);
         next.position.clone_from(&self.current.position);
         Ok(self.replace_state(next))
+    }
+
+    /// Adds the main line of another game as one undoable edit, keeping the board at its place.
+    /// The moves go on from the current position if the game reaches it, and otherwise from the
+    /// start that both games share. A comment after the last move cites the game. Returns the
+    /// place that the first new move follows, or nothing if every move already exists. A refusal
+    /// leaves the game and history intact.
+    pub fn insert_game(&mut self, inserted: &Game) -> Result<Option<Place>, InsertGameError> {
+        let mut next = self.current.clone();
+        let reached = inserted
+            .steps()
+            .position(|step| *step.position_before() == next.position);
+        if reached.is_none() {
+            if inserted.start_position() != self.game().start_position() {
+                return Err(InsertGameError::NeverMeets);
+            }
+            next.place = Place::default();
+            next.position = inserted.start_position().clone();
+        }
+        let mut origin = None;
+        for step in inserted.steps().skip(reached.unwrap_or_default()) {
+            let Move::Legal(chess_move) = step.node().played() else {
+                return Err(InsertGameError::NullMove);
+            };
+            if origin.is_none() && next.choice_of(&next.place, chess_move).is_none() {
+                origin = Some(next.place.clone());
+            }
+            next.play(chess_move)
+                .map_err(|_| InsertGameError::TooDeep)?;
+        }
+        if origin.is_none() {
+            return Ok(None);
+        }
+        let citation = inserted.citation();
+        if !citation.is_empty()
+            && let Ok(last) = EditorState::node_at(&mut next.game, &next.place)
+        {
+            last.comments_after.push(citation);
+        }
+        next.place.clone_from(&self.current.place);
+        next.position.clone_from(&self.current.position);
+        self.replace_state(next);
+        Ok(origin)
+    }
+
+    /// Names another game in a comment of its own at the current place. Returns whether that is
+    /// new there.
+    pub fn cite_game(&mut self, cited: &Game) -> bool {
+        let citation = cited.citation();
+        self.change(|state| match state.comments_here() {
+            Ok(comments) if !comments.contains(&citation) => {
+                comments.push(citation);
+                true
+            }
+            _ => false,
+        })
     }
 
     /// Starts a new line from a legal position with standard castling rules. Clears the moves
@@ -645,18 +782,31 @@ impl GameEditor {
             .go_to(Place(vec![0; ply]))
             .map_err(|NoSuchPlace| PlayError::IllegalMove)?;
         let mut next = before.current;
+        next.marked.clone_from(&self.current.marked);
         let played = Place(vec![0; ply + 1]);
         let node = EditorState::node_at(&mut next.game, &played).map_err(refused)?;
         let judged = |&glyph: &AnnotationSymbol| MoveSymbol::from_glyph(glyph).is_some();
-        if !node.annotation_symbols.iter().any(judged) {
-            next.set_move_symbol(&played, Some(symbol))
+        let unjudged = !node.annotation_symbols.iter().any(judged);
+        let mut marked = MarkedMistake {
+            moves: next.main_line_start(ply + 1),
+            symbol: unjudged.then_some(symbol),
+            better: Vec::new(),
+            known: 0,
+            evaluation,
+        };
+        if marked.symbol.is_some() {
+            next.set_move_symbol(&played, marked.symbol)
                 .map_err(refused)?;
         }
         for (index, coordinates) in better.iter().enumerate() {
             let chess_move = coordinates
                 .to_move(&next.position)
                 .map_err(|_| PlayError::IllegalMove)?;
+            if next.choice_of(&next.place, chess_move).is_some() {
+                marked.known += 1;
+            }
             next.play(chess_move)?;
+            marked.better.push(chess_move);
             if index == 0
                 && let Some(evaluation) = evaluation
             {
@@ -664,9 +814,37 @@ impl GameEditor {
                 crate::comment::set_evaluation(&mut first.comments_after, evaluation);
             }
         }
+        next.marked.push(marked);
         next.place.clone_from(&self.current.place);
         next.position.clone_from(&self.current.position);
         self.replace_state(next);
+        Ok(())
+    }
+
+    /// Takes back what [`Self::mark_mistake`] added since the game was opened, in one undo step.
+    /// A judgement that was changed stays, and so do the moves of a better line up to the last
+    /// one that got a comment, a symbol, a variation or a continuation.
+    pub fn take_back_mistakes(&mut self) {
+        self.change(|state| {
+            for marked in mem::take(&mut state.marked) {
+                state.take_back(&marked);
+            }
+        });
+    }
+
+    /// Makes several changes one undo step. The first refusal leaves the game unchanged.
+    pub fn in_one_step<E>(
+        &mut self,
+        changes: impl FnOnce(&mut Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut inner = Self {
+            current: self.current.clone(),
+            previous: Vec::new(),
+            undone: Vec::new(),
+            edit_revision: 0,
+        };
+        changes(&mut inner)?;
+        self.replace_state(inner.current);
         Ok(())
     }
 
@@ -823,7 +1001,82 @@ impl EditorState {
             position: game.start_position().clone(),
             game,
             place: Place::default(),
+            marked: Vec::new(),
         }
+    }
+
+    /// The choice that plays this move from a place, if the game has it there.
+    fn choice_of(&self, place: &Place, chess_move: shakmaty::Move) -> Option<usize> {
+        let MainLine::Moves(line) = &self.game.main_line else {
+            return None;
+        };
+        let next = Continuation::at(line, &place.0, |_| {}).ok()?;
+        next.choice_of(chess_move).ok()
+    }
+
+    fn main_line_start(&self, length: usize) -> Vec<Move> {
+        match &self.game.main_line {
+            MainLine::Empty { .. } => Vec::new(),
+            MainLine::Moves(line) => line.nodes().take(length).map(Node::played).collect(),
+        }
+    }
+
+    fn take_back(&mut self, marked: &MarkedMistake) {
+        if self.main_line_start(marked.moves.len()) != marked.moves {
+            return;
+        }
+        let ply = marked.moves.len() - 1;
+        if let Some(symbol) = marked.symbol
+            && let Ok(node) = Self::node_at(&mut self.game, &Place(vec![0; ply + 1]))
+        {
+            node.annotation_symbols
+                .retain(|&glyph| glyph != AnnotationSymbol(symbol as u8));
+        }
+        let mut last = Place(vec![0; ply]);
+        for &chess_move in &marked.better {
+            let Some(choice) = self.choice_of(&last, chess_move) else {
+                break;
+            };
+            last.0.push(choice);
+        }
+        while last.0.len() > ply + marked.known {
+            let mut comments = Vec::new();
+            if last.0.len() == ply + 1
+                && let Some(evaluation) = marked.evaluation
+            {
+                crate::comment::set_evaluation(&mut comments, evaluation);
+            }
+            if !self.ends_untouched(&last, &comments) {
+                return;
+            }
+            let starts_variation = last.0.last() != Some(&0);
+            let parent = Place(last.0[..last.0.len() - 1].to_vec());
+            let removed = if starts_variation {
+                self.delete_variation(&last).is_ok()
+            } else {
+                self.delete_rest(&parent).is_ok()
+            };
+            if !removed {
+                return;
+            }
+            last = parent;
+        }
+    }
+
+    /// Whether the move at this place ends its line and has nothing but these comments after it.
+    fn ends_untouched(&self, place: &Place, comments: &[String]) -> bool {
+        let MainLine::Moves(line) = &self.game.main_line else {
+            return false;
+        };
+        Continuation::last_played(line, place).is_some_and(|(line, index)| {
+            let mut nodes = line.nodes().skip(index);
+            nodes.next().is_some_and(|node| {
+                node.annotation_symbols.is_empty()
+                    && node.comments_before.is_empty()
+                    && node.comments_after == comments
+                    && node.variations.is_empty()
+            }) && nodes.next().is_none()
+        })
     }
 
     fn play(&mut self, chess_move: shakmaty::Move) -> Result<(), PlayError> {
@@ -836,16 +1089,8 @@ impl EditorState {
             MainLine::Moves(line) => {
                 let next = Continuation::at(line, &self.place.0, |_| {})
                     .map_err(|NoSuchPlace| PlayError::IllegalMove)?;
-                let mut choice = 0;
-                let existing = next.find(|node, _| {
-                    if node.played() == Move::Legal(chess_move) {
-                        true
-                    } else {
-                        choice += 1;
-                        false
-                    }
-                });
-                if existing.is_none() {
+                let existing = next.choice_of(chess_move);
+                if existing.is_err() {
                     let Continuation { line, index, depth } = next;
                     let node = Node::legal(chess_move, Vec::new());
                     if let Some(replaced) = line.nodes_mut().nth(index) {
@@ -857,7 +1102,7 @@ impl EditorState {
                         line.push(node);
                     }
                 }
-                choice
+                existing.unwrap_or_else(|choices| choices)
             }
         };
 
@@ -866,18 +1111,22 @@ impl EditorState {
         Ok(())
     }
 
+    /// The comments at the current place.
+    fn comments_here(&mut self) -> Result<&mut Vec<String>, AnnotationError> {
+        if !self.place.0.is_empty() {
+            return Ok(&mut Self::node_at(&mut self.game, &self.place)?.comments_after);
+        }
+        Ok(match &mut self.game.main_line {
+            MainLine::Empty { comments } => comments,
+            MainLine::Moves(line) => &mut line.first.comments_before,
+        })
+    }
+
     fn edit_comment(
         &mut self,
         edit: impl FnOnce(String, Shapes) -> String,
     ) -> Result<(), AnnotationError> {
-        let comments = if self.place.0.is_empty() {
-            match &mut self.game.main_line {
-                MainLine::Empty { comments } => comments,
-                MainLine::Moves(line) => &mut line.first.comments_before,
-            }
-        } else {
-            &mut Self::node_at(&mut self.game, &self.place)?.comments_after
-        };
+        let comments = self.comments_here()?;
         let (text, shapes) = split_comments(comments);
         let comment = edit(text, shapes);
         validate_comment(&comment).map_err(|_| AnnotationError::InvalidComment)?;
@@ -1126,6 +1375,17 @@ impl<L: LineReference> Continuation<L> {
 
     fn path_to(&self, choice: usize) -> Option<Vec<(usize, usize)>> {
         self.find(|_, number| number == choice)
+    }
+
+    /// The choice that plays this move, or the number of choices if none does.
+    fn choice_of(&self, chess_move: shakmaty::Move) -> Result<usize, usize> {
+        let mut choice = 0;
+        self.find(|node, _| {
+            let found = node.played() == Move::Legal(chess_move);
+            choice += usize::from(!found);
+            found
+        })
+        .map_or(Err(choice), |_| Ok(choice))
     }
 
     fn find(&self, mut matches: impl FnMut(&Node, usize) -> bool) -> Option<Vec<(usize, usize)>> {

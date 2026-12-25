@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
+import { Answered } from "../../component";
 import type { EngineOption } from "../../generated/EngineOption";
 import {
   EngineSettings,
@@ -15,6 +16,7 @@ const threads: EngineOption = {
   value: "1",
   min: 1,
   max: 1024,
+  comfortable: 12,
   choices: [],
   managed: null,
 };
@@ -24,21 +26,29 @@ const hash = {
   initial: "16",
   value: "16",
   max: 33_554_432,
+  comfortable: 1_500,
 };
 
-function settings(options: EngineOption[]) {
+function settings(options: EngineOption[], answered = (_: string) => true) {
+  const dialog = createElement(EngineSettings, {
+    name: "Stockfish 19",
+    path: "/engines/stockfish",
+    options,
+    saving: false,
+    error: "",
+    onCancel: vi.fn(),
+    onSave: vi.fn(),
+  });
   return renderToStaticMarkup(
-    createElement(EngineSettings, {
-      name: "Stockfish 19",
-      path: "/engines/stockfish",
-      options,
-      saving: false,
-      error: "",
-      onCancel: vi.fn(),
-      onSave: vi.fn(),
-    }),
+    createElement(Answered, { value: answered }, dialog),
   );
 }
+
+test("the web app shows the license of the engine that it brings with it", () => {
+  const license = 'href="/assets/stockfish-license.txt"';
+  expect(settings([hash], (type) => type === "Analysis")).toContain(license);
+  expect(settings([hash])).not.toContain("license");
+});
 
 function input(markup: string, type: string) {
   const [element = ""] =
@@ -52,28 +62,28 @@ function input(markup: string, type: string) {
 }
 
 test("the threads slider is linear and stops at the processors of this computer", () => {
-  expect(performanceSlider({ ...threads, value: "3" }, 12)).toMatchObject({
+  expect(performanceSlider({ ...threads, value: "3" })).toMatchObject({
     min: 1,
     max: 12,
     position: 3,
     limit: 12,
     text: undefined,
   });
-  expect(performanceSlider({ ...threads, max: 4 }, 12)?.max).toBe(4);
-  expect(performanceSlider({ ...threads, value: "32" }, 12)?.position).toBe(12);
-  expect(performanceSlider(threads, 12)?.valueAt(5)).toBe("5");
-  expect(performanceSlider(threads, 1)).toBeNull();
+  expect(performanceSlider({ ...threads, max: 4 })?.max).toBe(4);
+  expect(performanceSlider({ ...threads, value: "32" })?.position).toBe(12);
+  expect(performanceSlider(threads)?.valueAt(5)).toBe("5");
+  expect(performanceSlider({ ...threads, comfortable: 1 })).toBeNull();
 });
 
 function memorySizes(option: EngineOption) {
-  const slider = performanceSlider(option, 12);
+  const slider = performanceSlider(option);
   if (!slider) return null;
   return Array.from({ length: slider.max - slider.min + 1 }, (_, index) =>
     slider.valueAt(slider.min + index),
   );
 }
 
-test("the memory slider steps through every power of two up to 1024 MB", () => {
+test("the memory slider steps through every power of two up to what the computer carries", () => {
   const sizes = memorySizes(hash);
   expect(sizes).toEqual([
     "1",
@@ -89,10 +99,11 @@ test("the memory slider steps through every power of two up to 1024 MB", () => {
     "1024",
   ]);
   for (const value of sizes ?? []) {
-    const slider = performanceSlider({ ...hash, value }, 12);
+    const slider = performanceSlider({ ...hash, value });
     expect(slider?.valueAt(slider.position)).toBe(value);
   }
-  expect(performanceSlider(hash, 12)?.limit).toBe(1024);
+  expect(performanceSlider(hash)?.limit).toBe(1024);
+  expect(performanceSlider({ ...hash, comfortable: 12_000 })?.limit).toBe(8192);
 });
 
 test("the memory slider stays within the range of the engine", () => {
@@ -124,11 +135,11 @@ test("memory with fewer than two slider sizes keeps only its number field", () =
 });
 
 test("only bounded thread and memory numbers get a slider", () => {
-  expect(performanceSlider({ ...hash, max: null }, 12)).toBeNull();
-  expect(performanceSlider({ ...hash, min: null }, 12)).toBeNull();
-  expect(performanceSlider({ ...hash, kind: "string" }, 12)).toBeNull();
-  expect(performanceSlider({ ...hash, name: "Move Overhead" }, 12)).toBeNull();
-  expect(performanceSlider({ ...hash, name: "hash" }, 12)?.max).toBe(10);
+  expect(performanceSlider({ ...hash, max: null })).toBeNull();
+  expect(performanceSlider({ ...hash, min: null })).toBeNull();
+  expect(performanceSlider({ ...hash, kind: "string" })).toBeNull();
+  expect(performanceSlider({ ...hash, name: "Move Overhead" })).toBeNull();
+  expect(performanceSlider({ ...hash, name: "hash" })?.max).toBe(10);
 });
 
 test("the memory slider announces megabytes instead of its position", () => {

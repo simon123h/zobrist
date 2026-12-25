@@ -4,5 +4,5 @@
     "lib": ["ES2023"],
     "types": ["node", "@wdio/globals/types", "@wdio/mocha-framework"]
   },
-  "include": [".", "../vite.config.ts", "../wdio.conf.ts"]
+  "include": [".", "../guide.test.ts", "../vite.config.ts", "../wdio.conf.ts"]
 }

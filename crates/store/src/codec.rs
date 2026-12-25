@@ -11,6 +11,7 @@ use shakmaty::{
     CastlingMode, Chess, Color, EnPassantMode, KnownOutcome, Outcome, Position, PositionError,
     Role, Setup, Square,
 };
+use zobrist_core::comment::without_marker;
 use zobrist_core::game::{
     AnnotationSymbol, Game, GameBuilder, Line, MAX_GAME_SIZE, MainLine, Move, Tag,
 };
@@ -465,6 +466,13 @@ pub(super) struct Occurrence {
     pub next: Option<Move>,
 }
 
+/// Something that an annotator added to the moves.
+pub(super) enum Annotation<'a> {
+    Comment(&'a str),
+    Symbol(AnnotationSymbol),
+    Variation,
+}
+
 impl<'file> Decoder<'file> {
     pub(super) fn new(
         database: &'file Database,
@@ -686,6 +694,28 @@ impl<'file> Decoder<'file> {
         Ok(Some(record))
     }
 
+    /// Reads the next game and shows the positions of its main line until one decides the answer,
+    /// which is no if none does.
+    pub(super) fn any_position(
+        &mut self,
+        line: &mut Vec<u8>,
+        mut decide: impl FnMut(&Chess) -> Option<bool>,
+    ) -> io::Result<bool> {
+        let mut position = self.read_line(line)?.start;
+        self.skip_tags()?;
+        let mut moves = line.as_slice();
+        loop {
+            if let Some(answer) = decide(&position) {
+                return Ok(answer);
+            }
+            if moves.is_empty() {
+                return Ok(false);
+            }
+            let played = read_main_move(&mut moves, &position)?;
+            advance(&mut position, played)?;
+        }
+    }
+
     /// Reads the main line and the tags of the next game without replaying it.
     pub(super) fn next_main_line(&mut self, line: &mut Vec<u8>) -> io::Result<PositionRecord> {
         let mut record = self.read_line(line)?;
@@ -732,6 +762,38 @@ impl<'file> Decoder<'file> {
             skip_annotations(&mut self.annotations)?;
         }
         Ok(())
+    }
+
+    /// Reads the annotations of the next game without replaying its moves.
+    pub(super) fn visit_annotations(
+        &mut self,
+        mut visit: impl FnMut(Annotation<'_>),
+    ) -> io::Result<()> {
+        let header = self.header()?;
+        header.skip_start(&mut self.games)?;
+        self.skip_tags()?;
+        self.skip_moves(header.moves)?;
+        if !header.annotated() {
+            return Ok(());
+        }
+        let annotations = &mut self.annotations;
+        loop {
+            match read_bytes(annotations)? {
+                [END_GAME] => return Ok(()),
+                [MAIN_MOVE | END_VARIATION] => {}
+                [VARIATION_MOVE] => skip(annotations, 2)?,
+                [BEGIN_VARIATION] => visit(Annotation::Variation),
+                [COMMENT] => {
+                    let text = read_string(annotations, MAX_STORED_GAME_SIZE)?;
+                    visit(Annotation::Comment(without_marker(&text)));
+                }
+                [SYMBOL] => {
+                    let [glyph] = read_bytes(annotations)?;
+                    visit(Annotation::Symbol(AnnotationSymbol(glyph)));
+                }
+                _ => return Err(damaged()),
+            }
+        }
     }
 
     /// Validates one main line and visits each position with its ply and the stored next move.
@@ -940,7 +1002,7 @@ pub(super) fn legal_move(word: u16, position: &Chess) -> io::Result<Option<shakm
     }
 }
 
-fn advance(position: &mut Chess, played: Option<shakmaty::Move>) -> io::Result<()> {
+pub(super) fn advance(position: &mut Chess, played: Option<shakmaty::Move>) -> io::Result<()> {
     match played {
         Some(legal) => position.play_unchecked(legal),
         None => *position = position.clone().swap_turn().map_err(|_| damaged())?,

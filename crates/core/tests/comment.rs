@@ -40,6 +40,28 @@ fn shows_pawn_scores_and_mate_distances_without_the_depth() {
 }
 
 #[test]
+fn winning_chances_follow_the_reading_and_level_off_in_a_decided_game() {
+    for (text, evaluation, chances) in [
+        ("+0", Some(Evaluation::Centipawns(0)), "0.000"),
+        ("+0.3", Some(Evaluation::Centipawns(30)), "0.055"),
+        ("-0.345", Some(Evaluation::Centipawns(-35)), "-0.064"),
+        (
+            "+99999999999",
+            Some(Evaluation::Centipawns(i32::MAX)),
+            "0.951",
+        ),
+        ("#3", Some(Evaluation::Mate(3)), "0.951"),
+        ("#-1", Some(Evaluation::Mate(-1)), "-0.951"),
+        ("#-0", None, ""),
+    ] {
+        let read = Evaluation::from_reading(text);
+        assert_eq!(read, evaluation, "{text}");
+        let shown = read.map(|read| format!("{:.3}", read.winning_chances()));
+        assert_eq!(shown.unwrap_or_default(), chances, "{text}");
+    }
+}
+
+#[test]
 fn leaves_malformed_commands_in_the_notation() {
     for input in [
         "Plan. [%clk later]",

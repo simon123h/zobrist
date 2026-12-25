@@ -9,12 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { Tiles } from "../board/BoardPage";
-import {
-  AnalysisTile,
-  CloseTile,
-  FaceIdentity,
-  StartFaceTasks,
-} from "../component";
+import { AnalysisTile, FaceIdentity, StartFaceTasks } from "../component";
 import { Menu, type MenuPoint } from "../controls/Menu";
 import styles from "./TileLayer.module.css";
 import {
@@ -162,8 +157,8 @@ export function useTiles(
     } catch {
       setNotice({
         message: layout
-          ? "Cannot save the default layout."
-          : "Cannot forget the default layout.",
+          ? "Could not save the default layout."
+          : "Could not forget the default layout.",
         error: true,
       });
       return;
@@ -202,6 +197,9 @@ export function useTiles(
   } | null>(null);
   const tileDrag = useRef<AbortController | null>(null);
   const skipClick = useRef(false);
+  // A finger cannot point at the handle, so its first tap only opens the buttons of the tile.
+  const [opened, setOpened] = useState<Tile | null>(null);
+  const tapOpens = useRef(false);
   const requestedTasks = useRef(new WeakSet<Tile>());
   const drag = useRef<AbortController | undefined>(undefined);
   const [layer, setLayer] = useState<HTMLDivElement | null>(null);
@@ -229,6 +227,17 @@ export function useTiles(
       workspaces.set(identity, workspace);
     } else defaults.set(identity, initial);
   }, [workspace, identity, initial, opening, copySelection, startComparison]);
+
+  useEffect(() => {
+    if (!opened) return;
+    const closeOutside = ({ target }: PointerEvent) => {
+      if (!(target instanceof Element && target.closest("[data-open]")))
+        setOpened(null);
+    };
+    document.addEventListener("pointerdown", closeOutside, true);
+    return () =>
+      document.removeEventListener("pointerdown", closeOutside, true);
+  }, [opened]);
 
   useLayoutEffect(() => () => drag.current?.abort(), []);
   useLayoutEffect(
@@ -267,11 +276,9 @@ export function useTiles(
     return () => sizes.disconnect();
   }, [layer]);
 
-  const drawn = arrange(
-    tiling,
-    page ?? { width: 0, height: 0 },
-    page?.gap ?? 0,
-  );
+  const draw = (shown: Tiling) =>
+    arrange(shown, page ?? { width: 0, height: 0 }, page?.gap ?? 0);
+  const drawn = draw(tiling);
   function change(next: Tiling, glide = true) {
     setMaximized(null);
     setGliding(glide && !maximized);
@@ -284,8 +291,8 @@ export function useTiles(
     setLeaving(leaving.filter(({ tile }) => !names.includes(tile.name)));
     change(next);
   }
-  function add(kind: TileKind, manual = false) {
-    const next = addTile(tiling, kind, drawn, manual);
+  function add(kind: TileKind) {
+    const next = addTile(tiling, kind, drawn);
     const tile = next.tiles.at(-1);
     if (tile && kind === "Engine") requestedTasks.current.add(tile);
     open(next);
@@ -301,22 +308,29 @@ export function useTiles(
     open(comparison);
     return reference;
   }
-  function close(tile: Tile) {
+  function close(...closing: readonly Tile[]) {
     setTileMenu(null);
-    const rectangle = drawn.rectangles[tile.name];
-    // Engines and databases must stop following the board as soon as the tile closes.
-    // Without motion no animation ends, so nothing would take the leaving tile away.
-    if (
-      tile.kind !== "Engine" &&
-      tile.kind !== "Database" &&
-      rectangle &&
-      !matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
-      setLeaving([
-        ...leaving.filter((each) => each.tile.name !== tile.name),
-        { tile, rectangle },
-      ]);
-    change(closeTile(tiling, tile.name, drawn));
+    let next = tiling;
+    let ghosts = leaving;
+    for (const tile of closing) {
+      const { name, kind } = tile;
+      const rectangle = drawn.rectangles[name];
+      // Engines and databases must stop following the board as soon as the tile closes.
+      // Without motion no animation ends, so nothing would take the leaving tile away.
+      if (
+        kind !== "Engine" &&
+        kind !== "Database" &&
+        rectangle &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches
+      )
+        ghosts = [
+          ...ghosts.filter((each) => each.tile.name !== name),
+          { tile, rectangle },
+        ];
+      next = closeTile(next, name, draw(next));
+    }
+    setLeaving(ghosts);
+    change(next);
   }
 
   function focusTile(tile: Tile | null) {
@@ -329,6 +343,9 @@ export function useTiles(
   const minimum = maximized ? kinds[maximized.kind].minimum : drawn.needs;
   const outerGaps = maximized ? 2 * (page?.gap ?? 0) : 0;
   const count = tiling.tiles.length;
+  // Without a move under the pointer the tile stays, so its own place is where it lands.
+  const landing =
+    moving && (moving.active?.preview ?? drawn.rectangles[moving.tile.name]);
   const movable = !maximized && count > 1;
   const menuTile = tileMenu?.tile;
   const placements = useMemo(() => {
@@ -338,13 +355,23 @@ export function useTiles(
       const entries = moves
         .filter((move) => move.side === side)
         .map((move) => ({
-          name: move.target,
+          name: move.target ?? "Whole page",
           disabled: false,
           run: () => change(move.result),
         }));
       return entries.length ? [{ name: moveLabels[side], entries }] : [];
     });
   }, [menuTile, movable, page, tiling]);
+
+  /** A tile that cannot move anywhere has no menu, also not later when it can. */
+  function openTileMenu(
+    tile: Tile,
+    point: MenuPoint,
+    trigger?: HTMLButtonElement,
+  ) {
+    if (page && movable && tileMoves(tiling, tile.name, page).length > 0)
+      setTileMenu(trigger ? { tile, point, trigger } : { tile, point });
+  }
 
   function startMove(tile: Tile, press: ReactPointerEvent<HTMLButtonElement>) {
     if (!layer || !page || !press.isPrimary || press.button !== 0) return;
@@ -362,7 +389,14 @@ export function useTiles(
       if (!layer.contains(document.elementFromPoint(clientX, clientY)))
         return undefined;
       const { left, top } = layer.getBoundingClientRect();
-      return tileMoveAt(moves, drawn, clientX - left, clientY - top);
+      return tileMoveAt(
+        moves,
+        drawn,
+        page,
+        tile.name,
+        clientX - left,
+        clientY - top,
+      );
     };
     let active: TileMove | undefined;
     let dragging = false;
@@ -426,22 +460,31 @@ export function useTiles(
     ...leaving.map((ghost) => ({ ...ghost, leaves: true })),
   ];
 
+  const evaluation = tiling.tiles.find(
+    ({ kind }) => kind === "Evaluation graph",
+  );
+
   return {
-    comparing,
+    showEvaluation: evaluation
+      ? () => {
+          if (maximized && maximized !== evaluation) focusTile(null);
+        }
+      : mayAdd(tiling, "Evaluation graph")
+        ? () => void add("Evaluation graph")
+        : undefined,
     restore: maximized ? () => focusTile(null) : undefined,
     analysis: {
       targets: tiling.tiles
-        .filter((tile) => tile.kind === "Engine" && !tile.manual)
+        .filter((tile) => tile.kind === "Engine")
         .map((tile) => ({
           tile,
           reveal: () => {
             if (maximized && maximized !== tile) focusTile(null);
           },
-          close: () => close(tile),
         })),
-      add: mayAdd(tiling, "Engine")
-        ? (manual) => add("Engine", manual)
-        : undefined,
+      add: mayAdd(tiling, "Engine") ? () => add("Engine") : undefined,
+      close: (closing) =>
+        close(...tiling.tiles.filter((tile) => closing.includes(tile))),
     },
     databases: {
       comparisonTarget: comparisonTile,
@@ -472,9 +515,7 @@ export function useTiles(
       ...kindNames
         .filter((kind) => kind === "Engine" || kinds[kind].limit === 1)
         .map((kind) => {
-          const open = tiling.tiles.find(
-            (tile) => tile.kind === kind && !tile.manual,
-          );
+          const open = tiling.tiles.find((tile) => tile.kind === kind);
           return {
             name: kind,
             checked: open !== undefined,
@@ -542,15 +583,7 @@ export function useTiles(
                 submenu: tileMenu.submenu ?? null,
                 onSubmenu: (submenu) => setTileMenu({ ...tileMenu, submenu }),
               }}
-              entries={[
-                ...placements,
-                ...(placements.length ? [{ separator: "move" }] : []),
-                {
-                  name: "Close tile",
-                  disabled: false,
-                  run: () => close(tileMenu.tile),
-                },
-              ]}
+              entries={placements}
               onClose={(reason) => {
                 if (reason === "dismiss") tileMenu.trigger?.focus();
                 setTileMenu(null);
@@ -568,7 +601,6 @@ export function useTiles(
                     key={tile.name}
                     aria-label={leaves ? undefined : tile.name}
                     hidden={maximized !== null && maximized !== tile}
-                    data-board-tile={tile.kind === "Board" || undefined}
                     data-maximized={maximized === tile || undefined}
                     aria-hidden={leaves || undefined}
                     inert={leaves}
@@ -583,9 +615,9 @@ export function useTiles(
                     onContextMenu={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
-                      setTileMenu({
-                        tile,
-                        point: { x: event.clientX, y: event.clientY },
+                      openTileMenu(tile, {
+                        x: event.clientX,
+                        y: event.clientY,
                       });
                     }}
                     onAnimationEnd={({ target, currentTarget }) => {
@@ -606,24 +638,38 @@ export function useTiles(
                     }}
                   >
                     {/* A kind without content shows the name of its tile. */}
-                    <CloseTile value={() => close(tile)}>
-                      <StartFaceTasks value={requestedTasks.current.has(tile)}>
-                        <AnalysisTile
-                          value={
-                            tile.kind === "Engine"
-                              ? Number(tile.name.split(" ")[1] ?? 1)
-                              : 1
-                          }
-                        >
-                          <FaceIdentity value={tile}>
-                            {contents[tile.kind]?.content ?? (
-                              <p className={nameClass}>{tile.name}</p>
-                            )}
-                          </FaceIdentity>
-                        </AnalysisTile>
-                      </StartFaceTasks>
-                    </CloseTile>
-                    <div className={controlsClass}>
+                    <StartFaceTasks value={requestedTasks.current.has(tile)}>
+                      <AnalysisTile
+                        value={
+                          tile.kind === "Engine"
+                            ? Number(tile.name.split(" ")[1] ?? 1)
+                            : 1
+                        }
+                      >
+                        <FaceIdentity value={tile}>
+                          {contents[tile.kind]?.content ?? (
+                            <p className={nameClass}>{tile.name}</p>
+                          )}
+                        </FaceIdentity>
+                      </AnalysisTile>
+                    </StartFaceTasks>
+                    <div
+                      className={controlsClass}
+                      data-open={opened === tile || undefined}
+                      onPointerDownCapture={({ pointerType }) => {
+                        skipClick.current = false;
+                        tapOpens.current =
+                          pointerType === "touch" &&
+                          opened !== tile &&
+                          maximized !== tile;
+                      }}
+                      onClickCapture={(event) => {
+                        if (!tapOpens.current || skipClick.current) return;
+                        tapOpens.current = false;
+                        event.stopPropagation();
+                        setOpened(tile);
+                      }}
+                    >
                       {movable && (
                         <button
                           type="button"
@@ -638,11 +684,7 @@ export function useTiles(
                             const trigger = event.currentTarget;
                             const { left, bottom } =
                               trigger.getBoundingClientRect();
-                            setTileMenu({
-                              tile,
-                              trigger,
-                              point: { x: left, y: bottom },
-                            });
+                            openTileMenu(tile, { x: left, y: bottom }, trigger);
                           }}
                         >
                           <GripVertical />
@@ -689,17 +731,20 @@ export function useTiles(
             )}
           {moving && (
             <div className={targets} aria-hidden="true">
-              {moving.active && (
-                <div className={preview} style={box(moving.active.preview)}>
+              {landing && (
+                <div className={preview} style={box(landing)}>
                   <span>{moving.tile.name}</span>
                 </div>
               )}
               {moving.moves.map((move) => {
-                const target = drawn.rectangles[move.target];
+                const target =
+                  move.target === undefined
+                    ? page && { x: 0, y: 0, ...page }
+                    : drawn.rectangles[move.target];
                 return (
                   target && (
                     <div
-                      key={`${move.target}:${move.side}`}
+                      key={`${move.target ?? ""}:${move.side}`}
                       style={box(target)}
                       data-side={move.side}
                       data-active={move === moving.active || undefined}

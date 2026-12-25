@@ -9,7 +9,7 @@ const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
 );
 
-const board = () => browser.$("main cg-board");
+const board = () => browser.$("main[data-game] cg-board");
 const inComments = (name: string) =>
   browser.$("main section[aria-label=Comments]").$(`aria/${name}`);
 const commentField = () => inComments("Comment");
@@ -245,7 +245,7 @@ describe("the comments and the symbols of a game", () => {
       dimSymbols: 0,
     });
     await expect(
-      browser.$$("main cg-board piece.anim"),
+      browser.$$("main[data-game] cg-board piece.anim"),
     ).toBeElementsArrayOfSize(0);
     const picture = await browser.saveScreenshot(`${screenshots}/comments.png`);
     // A PNG file holds its width and its height at these two places.
@@ -331,13 +331,13 @@ describe("the comments and the symbols of a game", () => {
       Comments: { x: 705, y: 640, width: 569, height: 154 },
     });
     await expect(commentField()).toHaveSize({
-      width: 569 - 8 - 8 - 20 - 8,
+      width: 569 - 8 - 8,
       height: 70,
     });
     expect(await commentField().getLocation()).toEqual({ x: 713, y: 648 });
     expect(
       await browser.$('[aria-label="Move Comments"]').getLocation("x"),
-    ).toBe(1246);
+    ).toBe(705 + 267);
     const goodMove = inComments("Good move");
     expect(await goodMove.getSize()).toEqual({ width: 28, height: 28 });
     expect(await goodMove.getLocation()).toEqual({ x: 713, y: 724 });

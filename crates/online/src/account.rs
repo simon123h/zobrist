@@ -295,21 +295,27 @@ impl BrowserConnection {
 
     // Browsers can open speculative connections. Read each without holding up the others.
     fn ready(&mut self) -> bool {
-        if self.opened.elapsed() >= Duration::from_secs(2)
-            || self.headers.len() >= Self::HEADER_LIMIT
-        {
+        if self.opened.elapsed() >= Duration::from_secs(2) {
             self.headers.clear();
             return true;
         }
         let mut buffer = [0; 1024];
-        match self.stream.read(&mut buffer) {
-            Ok(0) => true,
-            Ok(count) => {
-                self.headers.extend_from_slice(&buffer[..count]);
-                self.headers.windows(4).any(|bytes| bytes == b"\r\n\r\n")
+        // Takes everything that has arrived. The pause between two calls can last much longer
+        // than asked for, so one block per call could run into the limit above.
+        while self.headers.len() < Self::HEADER_LIMIT {
+            match self.stream.read(&mut buffer) {
+                Ok(0) => return true,
+                Ok(count) => {
+                    self.headers.extend_from_slice(&buffer[..count]);
+                    if self.headers.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                        return true;
+                    }
+                }
+                Err(error) => return error.kind() != io::ErrorKind::WouldBlock,
             }
-            Err(error) => error.kind() != io::ErrorKind::WouldBlock,
         }
+        self.headers.clear();
+        true
     }
 
     fn target(&self, redirect: &Url) -> Option<Url> {

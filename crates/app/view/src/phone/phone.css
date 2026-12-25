@@ -1,0 +1,31 @@
+/* The sizes of the view for a finger. */
+:root {
+  --text-size: 15px;
+  --analysis-reading-size: 16px;
+  --analysis-reading-line: 34px;
+  --move-line-height: 40px;
+  --icon-button-width: 44px;
+  --icon-button-height: 44px;
+  --icon-button-icon-size: 22px;
+  --button-height: 44px;
+  --button-padding: 0 16px;
+  --player-height: 40px;
+  --player-control-width: 48px;
+  --player-control-compact-width: 48px;
+  --board-label-padding: 8px;
+  --tile-board-margin: 0;
+  --annotation-panel-padding: 4px 12px;
+  --annotation-panel-gap: 4px;
+  --notation-area-padding: 8px 12px 0;
+}
+
+body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+/* A long press on the board or a control must not select its text. */
+button,
+main > section:first-of-type {
+  user-select: none;
+}

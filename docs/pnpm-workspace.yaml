@@ -1,0 +1,7 @@
+engineStrict: true
+overrides:
+  # VitePress 1 asks for Vite 5, whose development server has known holes that are only fixed in
+  # later versions.
+  vite: "^6.4.6"
+allowBuilds:
+  esbuild: false

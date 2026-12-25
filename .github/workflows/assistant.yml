@@ -1,0 +1,48 @@
+name: assistant
+
+# Asks a real language model what players ask the Assistant. Someone starts it by hand, because each
+# run is paid with the key of the maintainer. The key belongs to the environment assistant-test,
+# which only main may use, so no pull request can read it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: assistant
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ask:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: assistant-test
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: crates/app/view/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: crates/app/view/package.json
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwebkit2gtk-4.1-dev libdbus-1-dev
+      - run: pnpm --dir crates/app/view install --frozen-lockfile
+      - run: pnpm --dir crates/app/view build
+      - run: cargo test --package zobrist-app --lib --locked --no-run
+      # A run without a test would end green.
+      - run: |
+          cargo test --package zobrist-app --lib --locked a_real_model -- --ignored --list | grep ': test$'
+      # The programs of the build have run by now. Only the tests get the key.
+      - run: cargo test --package zobrist-app --lib --locked a_real_model -- --ignored --nocapture --test-threads 1
+        env:
+          ZOBRIST_ASSISTANT_TEST_KEY: ${{ secrets.ZOBRIST_ASSISTANT_TEST_KEY }}

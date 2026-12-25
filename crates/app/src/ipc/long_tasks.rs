@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use zobrist_store::PendingWrite;
 
-use super::database_collection::{GameAnalysisTask, SelectionAction};
+use super::database_collection::{GameAnalysisTask, SelectionAction, check_analysis_destination};
 use super::{AccountRequest, DatabaseRequest, DesktopRequest, Response, SharedGames};
 
 enum Task {
@@ -17,13 +17,19 @@ enum Task {
     LichessImport,
     ChessComImport,
     EngineDownload,
+    TablebaseDownload,
+    /// A copy of this Zobrist Cloud collection. It goes on where it stopped, also after a restart.
+    CloudCopy(String),
     GameAnalysis,
 }
 
 impl Task {
     fn started_by(request: &DesktopRequest) -> Option<Self> {
         Some(match request {
-            DesktopRequest::Databases(DatabaseRequest::ImportDatabase { destination, .. })
+            DesktopRequest::Databases(
+                DatabaseRequest::ImportDatabase { destination, .. }
+                | DatabaseRequest::ImportPgnText { destination, .. },
+            )
             | DesktopRequest::Account(AccountRequest::ImportLichessStudy { destination, .. }) => {
                 Self::Pgn(destination.clone())
             }
@@ -38,9 +44,10 @@ impl Task {
             | DesktopRequest::Broadcast(super::BroadcastRequest::SaveBroadcastGames { .. }) => {
                 Self::Import
             }
-            DesktopRequest::Databases(DatabaseRequest::AnalyseDatabaseGames(_)) => {
-                Self::GameAnalysis
-            }
+            DesktopRequest::Databases(
+                DatabaseRequest::AnalyseDatabaseGames(_)
+                | DatabaseRequest::SaveAnalysedGames { .. },
+            ) => Self::GameAnalysis,
             DesktopRequest::Account(AccountRequest::ImportLichessGames { .. }) => {
                 Self::LichessImport
             }
@@ -51,15 +58,26 @@ impl Task {
             DesktopRequest::Collection(super::CollectionRequest::EngineInventory {
                 action: super::EngineAction::Download { .. },
             }) => Self::EngineDownload,
+            DesktopRequest::Collection(super::CollectionRequest::TablebaseFiles {
+                action: super::TablebaseFilesAction::Download,
+            }) => Self::TablebaseDownload,
+            DesktopRequest::CloudCopies(super::CloudCopyRequest::DownloadCloudCopy {
+                collection,
+                ..
+            }) => Self::CloudCopy(collection.clone()),
             DesktopRequest::Editor(_)
             | DesktopRequest::Session(_)
             | DesktopRequest::Analysis(_)
             | DesktopRequest::Collection(_)
             | DesktopRequest::Account(_)
             | DesktopRequest::Appearance(_)
+            | DesktopRequest::Welcome(_)
+            | DesktopRequest::PuzzlePackages(_)
             | DesktopRequest::Databases(_)
             | DesktopRequest::Broadcast(_)
-            | DesktopRequest::Cloud(_) => return None,
+            | DesktopRequest::Cloud(_)
+            | DesktopRequest::Assistant(_)
+            | DesktopRequest::CloudCopies(_) => return None,
         })
     }
 
@@ -75,6 +93,12 @@ impl Task {
             (Self::EngineDownload, Self::EngineDownload) => {
                 Some("Another engine installation is in progress.")
             }
+            (Self::TablebaseDownload, Self::TablebaseDownload) => {
+                Some("The tablebase files are already being downloaded.")
+            }
+            (Self::CloudCopy(_), Self::CloudCopy(_)) => {
+                Some("A database is already being downloaded. Wait for it or pause it first.")
+            }
             (Self::GameAnalysis, Self::GameAnalysis) => {
                 Some("Another analysis is running. Wait for it or stop it first.")
             }
@@ -85,18 +109,24 @@ impl Task {
         }
     }
 
-    fn close_message(&self) -> &'static str {
-        match self {
-            Self::Download | Self::LichessImport | Self::ChessComImport | Self::EngineDownload => {
-                "A download is still running. zobrist closes when it finishes. Close again to stop it and quit."
+    /// Nothing for a task that does not keep the app open.
+    fn close_message(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::CloudCopy(_) => return None,
+            Self::Download
+            | Self::LichessImport
+            | Self::ChessComImport
+            | Self::EngineDownload
+            | Self::TablebaseDownload => {
+                "A download is still running. Zobrist closes when it finishes. Close again to stop it and quit."
             }
             Self::GameAnalysis => {
-                "An analysis is still running. zobrist closes when it finishes. Close again to stop it and quit."
+                "An analysis is still running. Zobrist closes when it finishes. Close again to stop it and quit."
             }
             Self::Pgn(_) | Self::Import => {
-                "An import is still running. zobrist closes when it finishes. Close again to stop it and quit."
+                "An import is still running. Zobrist closes when it finishes. Close again to stop it and quit."
             }
-        }
+        })
     }
 }
 
@@ -219,10 +249,25 @@ impl SharedGames {
             write.chess_base = Some(conversion);
         }
         if let DesktopRequest::Databases(DatabaseRequest::AnalyseDatabaseGames(games)) = request {
-            games.check_destination()?;
+            if tasks
+                .game_analysis
+                .as_ref()
+                .is_some_and(|task| task.holds_unsaved_games())
+            {
+                return Err(io::Error::other(
+                    "The games of the last analysis are not saved yet. Save or discard them first.",
+                ));
+            }
+            check_analysis_destination(games.destination())?;
             let analysis = Arc::new(GameAnalysisTask::new(games));
             tasks.game_analysis = Some(Arc::clone(&analysis));
             write.game_analysis = Some(analysis);
+        }
+        if let DesktopRequest::Databases(DatabaseRequest::SaveAnalysedGames { destination }) =
+            request
+        {
+            check_analysis_destination(destination)?;
+            write.game_analysis.clone_from(&tasks.game_analysis);
         }
         tasks
             .running
@@ -242,6 +287,15 @@ impl SharedGames {
         Response::StopGameAnalysis
     }
 
+    pub(super) fn discard_analysed_games(&self) -> Response {
+        self.long_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .game_analysis
+            .take_if(|task| task.holds_unsaved_games());
+        Response::DiscardAnalysedGames
+    }
+
     pub(super) fn game_analysis(&self) -> Option<Arc<GameAnalysisTask>> {
         self.long_tasks
             .lock()
@@ -259,6 +313,46 @@ impl SharedGames {
             .filter(|(task, _)| matches!(task, Task::EngineDownload))
             .find_map(|(_, write)| write.upgrade())
             .is_some_and(|write| write.try_abandon())
+    }
+
+    fn tablebase_download(&self) -> Option<Arc<PendingWrite>> {
+        self.long_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .running
+            .iter()
+            .filter(|(task, _)| matches!(task, Task::TablebaseDownload))
+            .find_map(|(_, write)| write.upgrade())
+    }
+
+    pub(super) fn poll_tablebase_download(&self) -> Response {
+        Response::PollTablebaseDownload {
+            received: self
+                .tablebase_download()
+                .map(|_| super::tablebase_download::received()),
+        }
+    }
+
+    pub(super) fn cancel_tablebase_download(&self) -> Response {
+        Response::CancelTablebaseDownload {
+            abandoned: self
+                .tablebase_download()
+                .is_some_and(|write| write.try_abandon()),
+        }
+    }
+
+    pub(super) fn stop_cloud_copy(&self, collection: &str) {
+        let task = self
+            .long_tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .running
+            .iter()
+            .filter(|(task, _)| matches!(task, Task::CloudCopy(name) if name == collection))
+            .find_map(|(_, write)| write.upgrade());
+        if let Some(task) = task {
+            self.cancel_import(&task);
+        }
     }
 
     fn database_import(&self, destination: &Path) -> Option<Arc<PendingWrite>> {
@@ -368,7 +462,23 @@ impl SharedGames {
             }
             None
         } else {
-            tasks.running.first().map(|(kind, _)| kind.close_message())
+            let message = tasks
+                .running
+                .iter()
+                .find_map(|(kind, _)| kind.close_message());
+            if message.is_none() {
+                // Only a copy of a collection is left. It stops here, unless it is just getting its
+                // name in Files.
+                for write in tasks
+                    .running
+                    .iter()
+                    .filter_map(|(_, write)| write.upgrade())
+                {
+                    write.abandon();
+                    write.finish_abandoning();
+                }
+            }
+            message
         };
         if message.is_none() {
             // The collection stays as it was, and the next session starts again.

@@ -9,6 +9,12 @@ ignore = [
     # The GTK 3 bindings under Tauri 2 (glib-macros and gtk3-macros 0.18) use this crate, and no
     # Tauri 2 release is free of them. It runs at compile time only and is not part of the app.
     { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, and Tauri 2 on Linux cannot build without it" },
+    # On Linux, tauri-plugin-single-instance hands a zobrist: link to the running app over D-Bus
+    # with zbus 5. Its authors have merged these three crates into zbus 6, which no release of the
+    # plugin for Tauri 2 uses yet.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is now part of zbus 6" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is now part of zbus 6" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is now part of zbus 6" },
 ]
 
 [licenses]

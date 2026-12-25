@@ -1,6 +1,5 @@
 .toolbar,
 .cloud,
-.engines li,
 .ready {
   display: flex;
   align-items: center;
@@ -36,16 +35,6 @@
   background: var(--top-bar-background-color);
 }
 
-.toolbar .install {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--background-color);
-}
-
-.toolbar .install:enabled:hover {
-  background: color-mix(in srgb, var(--accent) 85%, var(--text-color));
-}
-
 .panel .gear {
   justify-content: center;
   width: var(--icon-button-width);
@@ -58,12 +47,11 @@
   border-color: var(--accent);
 }
 
-.panel .remove:enabled:hover,
 .panel .confirmRemove {
   color: var(--refusal-color);
 }
 
-.panel :is(.remove, .confirmRemove):enabled:hover {
+.panel .confirmRemove:enabled:hover {
   background: color-mix(in srgb, var(--text-color) 9%, var(--background-color));
 }
 
@@ -71,13 +59,6 @@
 .toolbar button:disabled {
   opacity: 0.6;
   cursor: default;
-}
-
-.notes {
-  display: grid;
-  gap: var(--user-caption-gap);
-  margin-top: var(--user-row-gap);
-  color: var(--file-line-color);
 }
 
 .engine strong,
@@ -92,10 +73,9 @@
   color: var(--refusal-color);
 }
 
-/* The featured cards and each group of rows share one quiet surface. */
+/* The cards and each group of rows share one quiet surface. */
 .card,
 .moreEngines,
-.engines,
 .services,
 .empty {
   border: 1px solid var(--list-line-color);
@@ -107,14 +87,13 @@
   );
 }
 
+/* The list leaves the layout to the grid, so its cards and the suggested ones share the rows. */
 .engines {
-  margin: 0;
-  padding: 0;
+  display: contents;
   list-style: none;
 }
 
-.cloud,
-.engines li {
+.cloud {
   padding: 12px 14px;
 }
 
@@ -127,8 +106,7 @@
 }
 
 .extra + .extra,
-.cloud + .cloud,
-.engines li + li {
+.cloud + .cloud {
   border-top: 1px solid var(--list-line-color);
 }
 
@@ -137,15 +115,16 @@
   flex: none;
   width: 36px;
   height: 36px;
+  padding: 3px;
+  border: 1px solid var(--button-line-color);
   border-radius: 7px;
+  background: color-mix(in srgb, var(--text-color) 7%, var(--background-color));
   object-fit: contain;
 }
 
 .monogram {
   display: grid;
   place-items: center;
-  border: 1px solid var(--button-line-color);
-  background: color-mix(in srgb, var(--text-color) 7%, var(--background-color));
   color: var(--text-color);
   font-size: 16px;
   font-weight: 640;
@@ -158,8 +137,7 @@
 }
 
 .engine small,
-.engine span,
-.notes {
+.engine span {
   font-size: var(--refused-save-size);
   color: var(--file-line-color);
 }
@@ -173,7 +151,6 @@
   margin-top: var(--user-caption-gap);
 }
 
-.defaultEngine,
 .ready {
   color: var(--accent);
   font-weight: var(--symbol-button-weight);
@@ -184,51 +161,62 @@
     padding-inline: var(--position-button-gap);
   }
 
-  .toolbar svg {
+  .toolbar > button svg {
     display: none;
   }
 }
 
-.cloud > button,
-.engines li > button,
-.defaultEngine {
+.cloud > button {
   justify-content: center;
 }
 
-.engine + * {
-  box-sizing: border-box;
-  width: 9em;
+/* The track keeps the width of the icon button above it, so both cloud engines end in one column. */
+.cloudSwitch {
+  flex: none;
+  position: relative;
+  width: var(--icon-button-width);
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--button-line-color);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--text-color) 14%, transparent);
+  appearance: none;
+  cursor: pointer;
 }
 
-.engines li > [role="status"] {
-  width: auto;
+.cloudSwitch::after {
+  content: "";
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: 12px;
+  border-radius: 50%;
+  background: var(--file-line-color);
 }
 
-.engines .engine + * + button {
-  width: 6.5em;
+.cloudSwitch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
-.engines li > button:last-child {
-  width: 6em;
+.cloudSwitch:checked::after {
+  inset: 2px 2px 2px auto;
+  background: var(--background-color);
 }
 
-.defaultEngine {
-  display: inline-flex;
-  align-items: center;
-  height: var(--button-height);
-  border-radius: var(--button-corner-radius);
-  background: color-mix(in srgb, var(--accent) 8%, var(--background-color));
+.cloudSwitch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .ready {
   flex-wrap: nowrap;
-  margin-top: var(--file-line-gap-above);
   gap: var(--position-button-gap);
 }
+
 .panel {
   --accent: var(--analysis-accent);
   max-width: calc(1240px + 2 * var(--page-content-inset));
-  padding: 0 var(--page-content-inset) var(--page-content-gap);
+  padding: var(--page-content-gap) var(--page-content-inset);
 }
 .panel .localChoice {
   width: 100%;
@@ -253,9 +241,7 @@
 .actions,
 .build,
 .choice,
-.installed,
-.platform,
-.progress {
+.controls {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -287,22 +273,9 @@
   color: var(--file-line-color);
   font-size: var(--refused-save-size);
 }
-/* The first heading looks like the others. Its box is the first row of the page, so it stands
-   where the Files toolbar does and keeps the side padding of the panel inside. */
 .panel > :first-child > .heading,
 .panel > .heading:first-child {
-  min-height: var(--page-row-height);
   margin-top: 0;
-  margin-inline: calc(-1 * var(--page-content-inset));
-  padding: var(--page-row-padding) var(--page-content-inset);
-}
-.name h3 span {
-  color: var(--file-line-color);
-  font-weight: 510;
-}
-.platform,
-.panel .check {
-  margin-left: auto;
 }
 .panel .check,
 .panel .browse {
@@ -340,6 +313,11 @@
   flex-direction: column;
   min-width: 0;
 }
+.controls {
+  margin-left: auto;
+  color: var(--text-color);
+  font-size: var(--text-size);
+}
 .identity {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -348,13 +326,17 @@
   padding: 16px 12px 0 16px;
 }
 .identity .mark {
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+}
+.identity .monogram {
+  font-size: 20px;
 }
 .panel .identity > button,
-.panel .extra > button,
-.panel .about button,
-.panel .progress button {
+:is(.panel, .toolbar) .extra > button,
+:is(.panel, .toolbar) .about button,
+:is(.panel, .toolbar) button[aria-label="Cancel download"] {
   justify-content: center;
   width: 28px;
   padding: 0;
@@ -364,6 +346,14 @@
 }
 .panel .identity > button {
   align-self: start;
+}
+.card[data-default="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--list-line-color));
+}
+.card[data-default="true"] .monogram {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--accent) 16%, var(--background-color));
+  color: var(--accent);
 }
 .description {
   flex: 1;
@@ -378,7 +368,7 @@
 }
 .name small,
 .cloud small,
-.heading small {
+.defaultEngine {
   color: var(--accent);
   font-weight: 580;
   padding: 2px 6px;
@@ -386,9 +376,9 @@
   font-size: 11px;
   border-radius: 4px;
 }
-.heading small {
-  color: var(--file-line-color);
-  background: color-mix(in srgb, var(--text-color) 8%, transparent);
+.defaultEngine {
+  color: var(--background-color);
+  background: var(--accent);
 }
 .rating {
   display: block;
@@ -400,6 +390,11 @@
   color: var(--text-color);
   font-weight: 640;
   font-variant-numeric: tabular-nums;
+}
+.identity .name strong {
+  color: var(--text-color);
+  font-size: var(--collection-heading-size);
+  font-weight: 640;
 }
 .evidence {
   display: grid;
@@ -426,12 +421,9 @@
 .card .actions {
   border-top: 1px solid var(--list-line-color);
 }
-.build svg,
-.platform svg {
+.build svg {
   color: var(--icon-button-color);
 }
-.installed,
-.installed svg,
 .choice {
   color: var(--accent);
 }
@@ -460,16 +452,13 @@
 .build .size {
   margin-left: 4px;
 }
-.installed {
-  height: var(--button-height);
-}
 .extra > div > .name h3 {
   font-size: var(--text-size);
 }
 .extra .actions {
   padding: 0;
 }
-.panel .extra [role="alert"] {
+.extra [role="alert"] {
   grid-column: 1 / -1;
   margin-top: 0;
 }
@@ -485,24 +474,11 @@
   color: var(--text-color);
   overflow-wrap: anywhere;
 }
-.about::backdrop {
-  background: #0007;
-}
 .about .name {
   justify-content: space-between;
 }
 .about p {
   margin-bottom: 13px;
-}
-.progress {
-  flex: 1;
-  min-height: 30px;
-}
-.progress progress {
-  min-width: 64px;
-  flex: 1;
-  height: 8px;
-  accent-color: var(--accent);
 }
 .status {
   margin: 0 0 12px;
@@ -543,18 +519,19 @@
   max-width: none;
   line-height: 1.45;
 }
-.panel .engine > span {
+.path {
+  color: var(--file-line-color);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   direction: rtl;
   text-align: left;
 }
-.panel .engine > span bdi {
+.path bdi {
   direction: ltr;
 }
-.panel .engine > span:focus,
-.panel .engine > span:hover {
+.path:hover {
+  overflow-wrap: anywhere;
   white-space: normal;
   direction: ltr;
 }
@@ -573,32 +550,71 @@
   .engine {
     flex-basis: 100%;
   }
-  .mark + .engine {
-    flex-basis: calc(100% - 36px - var(--files-toolbar-gap));
-  }
 }
 @container page (width < 450px) {
-  .engines li > button:not(.gear) {
-    padding-inline: 6px;
-  }
-  .engine + * {
-    width: 8em;
-  }
-  .engines .engine + * + button {
-    width: 5.5em;
-  }
-  .engines li > button:last-child {
-    width: 5em;
-  }
-  .platform,
-  .panel .check {
-    margin-left: 0;
-  }
   .identity {
     gap: 12px;
   }
   .identity .mark {
     width: 40px;
     height: 40px;
+  }
+}
+/* A tile has one entry in two rows, so that nothing needs scrolling at its usual height. */
+.setup {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.setup .extra {
+  display: contents;
+}
+.setup .extra > button {
+  justify-self: end;
+}
+.setup .actions {
+  grid-column: 1 / 3;
+}
+.setup .requirement {
+  grid-area: 3 / 1 / auto / -1;
+  margin: 0;
+}
+.setup [role="alert"] {
+  color: var(--refusal-color);
+  font-size: var(--refused-save-size);
+}
+.setup .choice strong {
+  font-weight: 640;
+}
+.setup .actions > button,
+.panel .recommended {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--background-color);
+}
+.setup .actions > button:enabled:hover,
+.panel .recommended:enabled:hover {
+  background: color-mix(in srgb, var(--accent) 85%, var(--text-color));
+}
+@container tile (max-width: 400px) {
+  .setup .extra > div:not(.actions) {
+    grid-column: 1 / 3;
+  }
+  .setup .actions,
+  .setup > button {
+    grid-column: 1 / -1;
+  }
+  .setup .actions,
+  .setup .build {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .setup .size {
+    padding-left: 5px;
+    white-space: nowrap;
+  }
+  .setup .mark,
+  .setup .build > svg,
+  .setup .actions > button svg {
+    display: none;
   }
 }

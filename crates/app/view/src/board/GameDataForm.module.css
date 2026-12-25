@@ -1,14 +1,6 @@
 .dialog {
   width: min(var(--dialog-width), 90vw);
   padding: 0;
-  border: 1px solid var(--game-data-line-color);
-  border-radius: var(--entry-corner-radius);
-  background: var(--background-color);
-  color: inherit;
-}
-
-.dialog::backdrop {
-  background: color-mix(in srgb, var(--text-color) 25%, transparent);
 }
 
 .heading {
@@ -61,6 +53,7 @@
 .actions {
   display: flex;
   grid-column: 1 / -1;
+  justify-content: end;
   gap: var(--game-data-gap);
   margin-top: calc(var(--game-data-actions-gap-above) - var(--game-data-gap));
 }

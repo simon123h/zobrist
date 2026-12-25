@@ -1,9 +1,9 @@
 import { type KeyboardEvent, useRef } from "react";
 import files from "../../controls/CollectionPage.module.css";
+import styles from "../../controls/DocumentPage.module.css";
 import type { DatabaseNameColumn } from "../../generated/DatabaseNameColumn";
 import type { DatabaseNameQuery } from "../../generated/DatabaseNameQuery";
 import type { DatabaseNameRow } from "../../generated/DatabaseNameRow";
-import styles from "./DatabaseGames.module.css";
 
 const { table, tableWidth, sort, figure, span } = styles;
 const { list } = files;

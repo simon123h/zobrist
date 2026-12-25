@@ -2,24 +2,29 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::mem;
+use std::num::NonZeroU64;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tempfile::TempPath;
 use zobrist_core::game::Game;
 
-use crate::codec::{Encoder, damaged};
+use crate::codec::{Decoder, Encoder, damaged};
 use crate::index_file::{Covered, PositionIndex};
 use crate::storage::{
-    BLOCK, HEADER, NEWEST, PARTS, PartReader, Place, Save, Segment, Source, State,
+    ANNOTATIONS, BLOCK, GAMES, HEADER, MOVES, NAMES, NEWEST, PARTS, PartReader, Place, Save,
+    Segment, Source, State, StoredSegment, VALUES,
 };
 use crate::{Database, MAGIC, PendingWrite, StagingDirectory, VERSION, open_directory};
 
 /// Games wait in memory until they have this many bytes, and larger segments stay as they are.
 const SEGMENT: u64 = 64 * 1024 * 1024;
 /// A search replays this many games without a noticeable wait.
-const UNINDEXED: u64 = 128;
+pub(super) const UNINDEXED: u64 = 128;
 /// An index of more games is not written again with the games that follow them.
 const LARGE_INDEX: u64 = 100_000;
 /// Superseded bytes that a file may hold whatever its size.
@@ -62,6 +67,105 @@ impl Output {
     }
 }
 
+/// A game that takes the place of an earlier one. Its bytes replace those of the earlier game in
+/// Games, Moves and Annotations. New tag names and values follow the others, so that no other
+/// game has to name its own differently.
+pub(super) struct Exchange {
+    /// The game's number, counting from zero.
+    pub game: u64,
+    /// Where the earlier game lies in each part.
+    pub earlier: [Range<u64>; PARTS],
+    pub bytes: [Vec<u8>; PARTS],
+    encoder: Encoder,
+}
+
+impl Exchange {
+    /// Encodes the game for the place of the one with this number, and returns that one too.
+    /// Without such a number there is none.
+    pub(super) fn new(
+        collection: &Database,
+        number: NonZeroU64,
+        game: &Game,
+    ) -> io::Result<Option<(Self, Game)>> {
+        let index = number.get() - 1;
+        if index >= collection.game_count() {
+            return Ok(None);
+        }
+        let (first, location) = collection.near(index);
+        let mut decoder = Decoder::for_few_games(collection, first, location)?;
+        for _ in first..index {
+            decoder.skip_stored_game()?;
+        }
+        let start = decoder.location();
+        let stored = decoder.next_game()?.ok_or_else(damaged)?;
+        let end = decoder.location();
+        let mut encoder = Encoder::after(collection)?;
+        let mut bytes = <[Vec<u8>; PARTS]>::default();
+        encoder.push(game, &mut bytes)?;
+        let mut earlier = collection.state.lengths().map(|length| length..length);
+        earlier[GAMES] = start.games..end.games;
+        earlier[MOVES] = start.move_index * 2..end.move_index * 2;
+        earlier[ANNOTATIONS] = start.annotations..end.annotations;
+        let exchange = Self {
+            game: index,
+            earlier,
+            bytes,
+            encoder,
+        };
+        Ok(Some((exchange, stored)))
+    }
+
+    /// Which bytes of a part of this segment go, and which take their place, if any do.
+    fn change(
+        &self,
+        segments: &[StoredSegment],
+        place: usize,
+        part: usize,
+    ) -> Option<(Range<usize>, &[u8])> {
+        if part == NAMES || part == VALUES {
+            return None;
+        }
+        let earlier = &self.earlier[part];
+        let span = |stored: &StoredSegment| {
+            stored.before[part]..=stored.before[part] + stored.segment.lengths[part]
+        };
+        // The parts of an upgraded collection can lie in other segments than its games.
+        let of_game = segments
+            .iter()
+            .position(|stored| self.game < stored.games_before + stored.segment.games)
+            .filter(|own| span(&segments[*own]).contains(&earlier.start))
+            .or_else(|| {
+                let mut spans = segments.iter().map(span);
+                spans.position(|span| span.contains(&earlier.start))
+            });
+        let bytes = if of_game == Some(place) {
+            self.bytes[part].as_slice()
+        } else {
+            &[]
+        };
+        let span = span(&segments[place]);
+        let within = |byte: u64| {
+            let byte = byte.clamp(*span.start(), *span.end()) - span.start();
+            usize::try_from(byte).unwrap_or(usize::MAX)
+        };
+        let gone = within(earlier.start)..within(earlier.end);
+        (!gone.is_empty() || !bytes.is_empty()).then_some((gone, bytes))
+    }
+
+    fn touches(&self, segments: &[StoredSegment], place: usize) -> bool {
+        (0..PARTS).any(|part| self.change(segments, place, part).is_some())
+    }
+
+    /// The bytes that the exchange supersedes in the segments.
+    pub(super) fn superseded(&self, collection: &Database) -> u64 {
+        let segments = &collection.state.segments;
+        (0..segments.len())
+            .filter(|place| self.touches(segments, *place))
+            .map(|place| segments[place].segment.stored())
+            .sum()
+    }
+}
+
 /// Adds games to a file. They belong to the collection once the header names the new state.
 pub(super) struct Growth {
     output: Output,
@@ -93,24 +197,84 @@ impl Growth {
 
     /// Continues a collection behind its newest state. Something can lie there already, if an
     /// append did not finish.
-    pub(super) fn extend(earlier: &Database) -> io::Result<Self> {
+    pub(super) fn extend(earlier: &Database, exchange: Option<&mut Exchange>) -> io::Result<Self> {
         let end = earlier.place.end();
         earlier.source.file.set_len(end)?;
-        Ok(Self {
+        let mut growth = Self {
             output: Output::new(Arc::clone(&earlier.source), end),
             state: State {
                 previous: earlier.place.offset,
                 ..State::clone(&earlier.state)
             },
             index: earlier.index.clone(),
-            encoder: Encoder::after(earlier)?,
+            encoder: Encoder::default(),
             parts: Default::default(),
             games: 0,
-        })
+        };
+        if let Some(exchange) = &exchange {
+            let segments = mem::take(&mut growth.state.segments);
+            for (place, stored) in segments.iter().enumerate() {
+                if exchange.touches(&segments, place) {
+                    growth.copy_segment(earlier, place, Some(exchange))?;
+                    growth.write_segment(growth.state.segments.len())?;
+                } else {
+                    let checksums = Arc::clone(&stored.checksums);
+                    growth.state.add(stored.segment, checksums);
+                }
+            }
+        }
+        growth.name_after(earlier, exchange)?;
+        Ok(growth)
+    }
+
+    /// Lets the tag names and values that are new follow those of the collection.
+    fn name_after(
+        &mut self,
+        earlier: &Database,
+        exchange: Option<&mut Exchange>,
+    ) -> io::Result<()> {
+        if let Some(exchange) = exchange {
+            self.encoder = mem::take(&mut exchange.encoder);
+            for part in [NAMES, VALUES] {
+                self.parts[part].extend_from_slice(&exchange.bytes[part]);
+            }
+        } else {
+            self.encoder = Encoder::after(earlier)?;
+        }
+        Ok(())
+    }
+
+    /// Adds the games of a segment to the waiting ones.
+    fn copy_segment(
+        &mut self,
+        earlier: &Database,
+        place: usize,
+        exchange: Option<&Exchange>,
+    ) -> io::Result<()> {
+        let stored = &earlier.state.segments[place];
+        let segments = slice::from_ref(stored);
+        for part in 0..PARTS {
+            let start = stored.before[part];
+            let mut reader = PartReader::new(&earlier.source, segments, part, start)?;
+            let mut bytes = reader.read_vec(stored.segment.lengths[part])?;
+            let change =
+                exchange.and_then(|exchange| exchange.change(&earlier.state.segments, place, part));
+            if let Some((gone, new)) = change {
+                bytes.splice(gone, new.iter().copied());
+            }
+            self.parts[part].append(&mut bytes);
+        }
+        self.games += stored.segment.games;
+        Ok(())
     }
 
     /// Continues a collection in an empty file, without the bytes that it no longer needs.
-    pub(super) fn rewrite(earlier: &Database, file: File, task: &PendingWrite) -> io::Result<Self> {
+    pub(super) fn rewrite(
+        earlier: &Database,
+        exchange: Option<&mut Exchange>,
+        file: File,
+        task: &PendingWrite,
+    ) -> io::Result<Self> {
         let mut growth = Self::create(file)?;
         let mut saves = Vec::new();
         let mut next = earlier.place.offset;
@@ -131,21 +295,14 @@ impl Growth {
             previous = offset;
         }
         growth.state.previous = previous;
-        for stored in &earlier.state.segments {
+        for place in 0..earlier.state.segments.len() {
             task.check()?;
-            let segments = slice::from_ref(stored);
-            for part in 0..PARTS {
-                let start = stored.before[part];
-                let mut reader = PartReader::new(&earlier.source, segments, part, start)?;
-                let mut bytes = reader.read_vec(stored.segment.lengths[part])?;
-                growth.parts[part].append(&mut bytes);
-            }
-            growth.games += stored.segment.games;
+            growth.copy_segment(earlier, place, exchange.as_deref())?;
             if growth.waiting() >= SEGMENT / 2 {
                 growth.write_segment(growth.state.segments.len())?;
             }
         }
-        growth.encoder = Encoder::after(earlier)?;
+        growth.name_after(earlier, exchange)?;
         growth.index.clone_from(&earlier.index);
         for &(offset, length) in &earlier.state.indexes {
             let start = growth.output.offset;
@@ -162,10 +319,11 @@ impl Growth {
         Ok(growth)
     }
 
-    /// Whether the file would hold too many superseded bytes after another append.
-    pub(super) fn is_wasteful(earlier: &Database) -> bool {
+    /// Whether the file would hold too many superseded bytes if the collection continued in it.
+    pub(super) fn is_wasteful(earlier: &Database, exchange: Option<&Exchange>) -> bool {
         let held = earlier.state.held();
-        earlier.place.end() - held > (held / SUPERSEDED).max(SMALL)
+        let superseded = exchange.map_or(0, |exchange| exchange.superseded(earlier));
+        earlier.place.end() - held + superseded > (held / SUPERSEDED).max(SMALL)
     }
 
     pub(super) fn push(&mut self, game: &Game) -> io::Result<()> {
@@ -204,7 +362,7 @@ impl Growth {
         }
         let mut segment = Segment {
             offset: self.output.offset,
-            games: std::mem::take(&mut self.games),
+            games: mem::take(&mut self.games),
             ..Segment::default()
         };
         let mut checksums = Vec::new();
@@ -314,6 +472,23 @@ impl Growth {
 }
 
 impl Database {
+    /// The same collection with only the indexes that end before this game. Those behind it say
+    /// where games lie that move when it is replaced.
+    pub(super) fn indexed_before(&self, game: u64) -> io::Result<Self> {
+        let pieces = self.index.as_ref().map_or(&[][..], |index| &index.pieces);
+        let kept = pieces.partition_point(|piece| piece.covered.games <= game);
+        let mut state = State::clone(&self.state);
+        state.indexes.truncate(kept);
+        let index = PositionIndex::read(&self.source, &state.indexes)?;
+        Ok(Self {
+            source: Arc::clone(&self.source),
+            place: self.place,
+            state: Arc::new(state),
+            indexes: Arc::default(),
+            index: index.map(Arc::new),
+        })
+    }
+
     /// Lets the header of the file name the state that this database shows.
     pub(super) fn publish(&self) -> io::Result<()> {
         // The bytes lie in one sector, so that a crash cannot separate them.
@@ -375,7 +550,7 @@ impl DatabaseWriter {
         task.check()?;
         let prepared = before_publication();
         task.begin_publication()?;
-        fs::hard_link(path, &self.target)?;
+        publish_new(&path, &self.target)?;
         drop(self.staging);
         directory.sync_all()?;
         Ok(prepared)
@@ -388,6 +563,24 @@ impl DatabaseWriter {
         written.publish()?;
         written.source.file.sync_all()?;
         Ok(self.staging.0.join(STAGED))
+    }
+}
+
+/// Gives a finished file its name in one step. A file that already has the name is kept, and so is
+/// the finished one if this fails.
+pub fn publish_new(prepared: &Path, target: &Path) -> io::Result<()> {
+    match fs::hard_link(prepared, target) {
+        // Android refuses every hard link, and some drives have none. The link comes first because
+        // other drives have no rename that keeps an existing file.
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            let prepared = TempPath::try_from_path(prepared)?;
+            prepared.persist_noclobber(target).map_err(|refused| {
+                // Dropping the path would delete the file.
+                let _kept = refused.path.keep();
+                refused.error
+            })
+        }
+        result => result,
     }
 }
 

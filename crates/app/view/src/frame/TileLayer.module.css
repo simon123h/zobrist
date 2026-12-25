@@ -23,10 +23,6 @@
 
 .layer[data-comparison] {
   --tile-board-margin: var(--tile-compare-board-margin);
-  --notation-actions-room: calc(
-    var(--tile-corner-room) +
-    var(--player-control-width)
-  );
   --tile-text-margin: var(--analysis-subtitle-size);
   --tile-notation-padding: var(--tile-content-margin) var(--tile-text-margin);
   --analysis-heading-size: var(--analysis-reading-size);
@@ -71,29 +67,12 @@
   background: var(--background-color);
 }
 
-/* Stack the actions in one column. The board keeps its square size and uses
-   the player row above the squares instead. */
-.tile:not([data-board-tile]) {
-  padding-right: calc(var(--tile-close-inset) + var(--close-button-size));
-}
-
-@media (hover: hover) {
-  .tile[data-board-tile]:not(:hover, :focus-within, [data-maximized]) {
-    --board-top-room: var(--board-label-padding);
-  }
-}
-
 .tile[hidden] {
   display: none;
 }
 
 .tile[data-maximized] {
   inset: var(--tile-gap);
-}
-
-.tile[data-maximized] .controls button:first-child {
-  pointer-events: auto;
-  opacity: 1;
 }
 
 .leaving {
@@ -111,24 +90,45 @@
   text-align: center;
 }
 
+/* The buttons take no room in the tile. At rest only the handle is there: dots in the middle of
+   the top edge, which are the first button. The others open to its right, so the pointer
+   stays on the first button and can drag the tile at once. */
 .controls {
   pointer-events: none;
   position: absolute;
-  top: var(--tile-close-inset);
-  right: var(--tile-close-inset);
+  z-index: 1;
+  top: 0;
+  left: round(down, 50% - var(--tile-handle-width) / 2, 1px);
   display: flex;
   gap: var(--tile-control-gap);
+  padding-bottom: var(--tile-control-gap);
+  border-radius: 0 0 var(--entry-corner-radius) var(--entry-corner-radius);
 }
 
-.tile:not([data-board-tile]) .controls {
-  flex-direction: column;
+.controls::before {
+  content: "";
+  position: absolute;
+  top: var(--tile-control-gap);
+  left: calc((var(--tile-handle-width) - 4 * var(--tile-handle-dot-step)) / 2);
+  width: calc(4 * var(--tile-handle-dot-step));
+  height: calc(var(--tile-handle-height) - 2 * var(--tile-control-gap));
+  border-radius: var(--tile-corner-radius);
+  background:
+    radial-gradient(
+      circle calc(var(--tile-handle-dot-step) / 4),
+      var(--tile-close-color) 85%,
+      transparent
+    )
+    0 / var(--tile-handle-dot-step) 100%,
+    var(--background-color);
+  opacity: 0;
 }
 
 .controls button {
   display: grid;
   place-items: center;
-  width: var(--close-button-size);
-  height: var(--close-button-size);
+  width: var(--tile-control-size);
+  height: var(--tile-control-size);
   padding: 0;
   border: none;
   border-radius: var(--close-button-corner-radius);
@@ -138,11 +138,63 @@
   opacity: 0;
 }
 
-.tile:hover .controls button,
-.tile:focus-within .controls button,
-.controls button:focus-visible {
+.controls button:first-child {
   pointer-events: auto;
+  width: var(--tile-handle-width);
+  height: var(--tile-handle-height);
+}
+
+.tile:hover .controls::before {
   opacity: 1;
+}
+
+/* A finger has no hover, so it always sees the handle, and it needs more height to hit it. */
+@media (hover: none), (any-pointer: coarse) {
+  .tile .controls::before {
+    opacity: 1;
+  }
+
+  .controls button:first-child {
+    height: var(--tile-handle-touch-height);
+  }
+}
+
+.tile[data-maximized] .controls {
+  &::before {
+    opacity: 0;
+  }
+
+  & button:first-child {
+    pointer-events: auto;
+    height: var(--tile-control-size);
+    background: var(--background-color);
+    opacity: 1;
+  }
+}
+
+.tile
+  .controls:is(
+    :hover,
+    [data-open],
+    :has(:focus-visible),
+    :has([aria-expanded="true"])
+  ) {
+  pointer-events: auto;
+  background: var(--background-color);
+  box-shadow:
+    0 0 0 1px var(--button-line-color),
+    var(--popover-shadow);
+
+  &::before {
+    opacity: 0;
+    transition: none;
+  }
+
+  & button {
+    pointer-events: auto;
+    height: var(--tile-control-size);
+    opacity: 1;
+  }
 }
 
 .controls button:hover {
@@ -294,13 +346,6 @@
   outline-offset: -1px;
 }
 
-@media (hover: none) {
-  .controls button {
-    pointer-events: auto;
-    opacity: 1;
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
   /* Only a change of the layout glides. A drag at a gap and a new size of the window do not. */
   .gliding .tile {
@@ -319,7 +364,7 @@
     animation: leave var(--tile-leave-time) ease-out forwards;
   }
 
-  .tile:not([data-board-tile]) .controls button {
+  .controls::before {
     transition: opacity var(--tile-control-fade-time);
   }
 

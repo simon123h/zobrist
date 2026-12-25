@@ -4,12 +4,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use shakmaty::{Chess, Color, Position, san::SanPlus};
+use shakmaty::{Chess, Position};
 use ts_rs::TS;
 use zobrist_core::game::Move;
 use zobrist_store::ReferenceCount;
 
-use super::database_collection::{database_error, open_database};
+use super::database_collection::{database_error, numbered_move, open_database};
 use super::{FirstStep, Games, OpenGame, Response};
 
 /// Check the displayed branch through the selected move against one collection.
@@ -99,7 +99,8 @@ fn check_line(path: &Path, mut position: Chess, moves: &[Move]) -> io::Result<Da
     for played in moves {
         let Move::Legal(legal) = *played else {
             return Ok(DatabaseLineAnswer::Refused {
-                reason: "A line with a null move cannot be checked for novelties.".to_owned(),
+                reason: "This line passes a turn, so it cannot be checked for novelties."
+                    .to_owned(),
             });
         };
         line.push((position.clone(), legal));
@@ -116,15 +117,9 @@ fn check_line(path: &Path, mut position: Chess, moves: &[Move]) -> io::Result<Da
     let Some((&last, previous)) = counts.split_last() else {
         return Err(io::Error::other("The reference check was incomplete."));
     };
-    let describe = |(position, played): &(Chess, shakmaty::Move), count: ReferenceCount| {
-        let dots = if position.turn() == Color::White {
-            "."
-        } else {
-            "..."
-        };
-        let san = SanPlus::from_move(position.clone(), *played);
-        ReferenceMove {
-            notation: format!("{}{dots} {san}", position.fullmoves()),
+    let describe =
+        |(position, played): &(Chess, shakmaty::Move), count: ReferenceCount| ReferenceMove {
+            notation: numbered_move(position, *played),
             evidence: if count.played > 0 {
                 Evidence::Played {
                     games: count.played,
@@ -138,8 +133,7 @@ fn check_line(path: &Path, mut position: Chess, moves: &[Move]) -> io::Result<Da
             } else {
                 Evidence::MissingPosition
             },
-        }
-    };
+        };
     Ok(DatabaseLineAnswer::Checked {
         selected: describe(selected, last),
         earlier: earlier

@@ -15,15 +15,20 @@ import {
   apply,
   type Change,
   canGoBack,
+  closeTab,
   documentKey,
   focusOf,
+  gameOf,
+  lastBoard,
   openTab,
   pairOf,
+  receivingBoards,
   type Shown,
   sameTab,
   stripOf,
   type Tab,
   type TabKey,
+  tabName,
   tabOrigin,
 } from "../board/tabs";
 import {
@@ -34,24 +39,31 @@ import {
   isSaveKey,
   LibraryRevision,
   type Notices,
+  ReceivingBoards,
+  TablebaseFilesRevision,
 } from "../component";
 import { components, type PageName } from "../components/list";
 import { opensGameInBackground } from "../controls/GameRows";
+import { GuidedTour } from "../controls/GuidedTour";
 import type { MenuAction } from "../controls/Menu";
 import { answersOnTheirWay, ask } from "../ipc";
+import { Assistant } from "./Assistant";
 import { addStep, FeedbackSteps, noSteps, visitOf } from "./FeedbackSteps";
 import styles from "./Frame.module.css";
 import { IconBar } from "./IconBar";
-import { type Listed, PageArea } from "./PageArea";
+import { type FilesRequest, type Listed, PageArea } from "./PageArea";
 import { usePaneChanges } from "./PaneChanges";
+import { sidebarOpensAtStart } from "./SidebarSettings";
 import { SplitPicker } from "./SplitPicker";
 import { copyTiles, useTiles } from "./TileLayer";
 import { type DropTarget, TopBar } from "./TopBar";
 import { faces, type Tile } from "./tiles";
+import { samplePgn, steps, welcome } from "./tourSteps";
 
 declare global {
   interface WindowEventMap {
     "zobrist-file-drop": CustomEvent<Notices["pathsDropped"]>;
+    "zobrist-game-link": Event;
   }
 }
 
@@ -59,6 +71,8 @@ const {
   frame,
   startup,
   waiting: waitingLine,
+  closeQuestion,
+  closeAnswers,
   problem: problemLine,
   workspaceArea,
   closePane,
@@ -143,10 +157,85 @@ function BoardWorkspace({
   );
 }
 
+/** The guided tour in tabs of its own, which are open only as long as the tour. */
+function Tour({
+  now,
+  change,
+  newPlayer,
+  onClose,
+}: {
+  now: () => Shown;
+  change: (change: Change) => void;
+  newPlayer: boolean;
+  onClose: () => void;
+}) {
+  const [before] = useState(() => focusOf(now()));
+  const files = useRef<number>(undefined);
+  const sample = useRef<Promise<number | undefined>>(undefined);
+  const shown = useRef<"Files" | "Sample game">(undefined);
+  async function openSample() {
+    const { opened } = await ask({ type: "OpenPgnText", text: samplePgn });
+    if (!opened) return;
+    const { game, picture } = opened;
+    change({ type: "openTab", game, picture, sample: true, background: true });
+    return game;
+  }
+  function showFiles() {
+    if (files.current !== undefined) {
+      change({ type: "showPageTab", id: files.current });
+      return;
+    }
+    // The page in view stays as it is, because it can hold an open list or a search.
+    change({ type: "openPage", page: "Home", foreground: true });
+    files.current = now().shownPage;
+  }
+  async function show({ scene }: (typeof steps)[number]) {
+    if (shown.current === scene) return;
+    shown.current = scene;
+    if (scene === "Files") {
+      showFiles();
+      return;
+    }
+    sample.current ??= openSample();
+    const game = await sample.current;
+    // The player can go back or leave while the game opens.
+    if (game !== undefined && shown.current === scene)
+      change({ type: "showTab", game });
+  }
+  async function close() {
+    shown.current = undefined;
+    onClose();
+    if (files.current === undefined) return;
+    // Closing the sample game in view would show the board beside it.
+    showFiles();
+    const game = await sample.current;
+    if (game !== undefined) closeTab(game, change);
+    change({ type: "closePage", id: files.current });
+    if (!before) return;
+    if ("board" in before) change({ type: "showTab", game: before.board });
+    else if ("page" in before) change({ type: "showPageTab", id: before.page });
+    else {
+      const document = now().documents?.find(
+        (each) => documentKey(each) === before.document,
+      );
+      if (document) change({ type: "openDocument", document });
+    }
+  }
+  return (
+    <GuidedTour
+      steps={steps}
+      show={show}
+      welcome={newPlayer ? welcome : undefined}
+      onClose={close}
+    />
+  );
+}
+
 export function Frame() {
   const [shown, setShown] = useState<Shown>();
   const [accounts, updateAccounts] = useState(0);
   const [library, updateLibrary] = useState(0);
+  const [tablebaseFiles, updateTablebaseFiles] = useState(0);
   const [problem, setProblem] = useState<string>();
   const [waiting, setWaiting] = useState<string | null>(null);
   const [checkpointProblem, setCheckpointProblem] = useState<string>();
@@ -155,8 +244,11 @@ export function Frame() {
     game: number;
     discard: () => void;
   }>();
-  const [iconBarOpen, setIconBarOpen] = useState(true);
+  const [iconBarOpen, setIconBarOpen] = useState(sidebarOpensAtStart);
   const [recording, setRecording] = useState(noSteps);
+  // Absent until the first opening, so that the app reads no key before.
+  const [assistantOpen, setAssistantOpen] = useState<boolean>();
+  const [tour, setTour] = useState<"For a new player" | "From the menu">();
   const workspaces = useMemo(() => new Map<number, Workspace>(), []);
   // A page tab keeps every page it showed, so a page that returns to it keeps its place.
   const visited = useMemo(() => new Map<number, Set<PageName>>(), []);
@@ -222,15 +314,24 @@ export function Frame() {
     },
     [session, workspaces, visited],
   );
+  const [filesRequest, setFilesRequest] = useState<FilesRequest>();
+  const filesShown = useCallback(() => setFilesRequest(undefined), []);
   const { tell, app, pages } = useMemo(() => {
     const heard: {
       [Notice in keyof Notices]?: (detail: Notices[Notice]) => void;
     } = {
       accountsChanged: () => updateAccounts((revision) => revision + 1),
       libraryChanged: () => updateLibrary((revision) => revision + 1),
+      databaseWritten: () => updateLibrary((revision) => revision + 1),
       openPgn: ({ path }) => {
         for (const { component, app } of pages)
           component.page.openPgn?.(path, app);
+      },
+      trainRepertoire: () =>
+        change({ type: "showPage", page: "Opening repertoire" }),
+      openImport: (choice) => {
+        setFilesRequest(choice);
+        change({ type: "showPage", page: "Home" });
       },
       deletedGame: (file) => change({ type: "deletedGame", ...file }),
       gameFileChanged: (changed) =>
@@ -350,10 +451,13 @@ export function Frame() {
       (answer) => {
         change(answer);
         setProblem(answer.warning);
+        void ask({ type: "IsNewPlayer" }).then(
+          (player) => player.new && setTour("For a new player"),
+        );
         return true;
       },
       (error: unknown) => {
-        setProblem(`Cannot reopen your boards. ${String(error)}`);
+        setProblem(`Could not reopen your boards. ${String(error)}`);
         restoring.current = undefined;
         return false;
       },
@@ -374,6 +478,29 @@ export function Frame() {
       // Leave the board before reading, so the reply cannot unmount a new edit.
       change({ type: "showPage", page: "Home" });
       tell("pathsDropped", event.detail);
+    };
+    const openSentGames = async () => {
+      while ((await restoring.current) && !document.body.inert) {
+        const { link } = await ask({ type: "TakeGameLink" });
+        if (link === null) return;
+        setProblem(undefined);
+        const { answer } = await ask({ type: "OpenGameLink", link });
+        if (answer.type === "Refused") {
+          setProblem(`Could not open the game from the link. ${answer.reason}`);
+          continue;
+        }
+        leaveFocusedField();
+        change({
+          type: "openTab",
+          game: answer.game,
+          picture: answer.picture,
+        });
+      }
+    };
+    // One download at a time, or an older game that arrives late would cover the newest.
+    let sentGames = Promise.resolve();
+    const onGameLink = () => {
+      sentGames = sentGames.then(openSentGames, openSentGames);
     };
     const close = async (discard: boolean) => {
       if (closing) {
@@ -420,7 +547,9 @@ export function Frame() {
           }
         }
       } catch (error) {
-        setProblem(`Cannot save your boards before quitting. ${String(error)}`);
+        setProblem(
+          `Could not save your boards before quitting. ${String(error)}`,
+        );
       }
       setWaiting(null);
       closing = undefined;
@@ -432,10 +561,13 @@ export function Frame() {
     };
     window.addEventListener("zobrist-close-requested", requestQuit);
     window.addEventListener("zobrist-file-drop", onDrop);
+    window.addEventListener("zobrist-game-link", onGameLink);
     restore();
+    onGameLink();
     return () => {
       window.removeEventListener("zobrist-close-requested", requestQuit);
       window.removeEventListener("zobrist-file-drop", onDrop);
+      window.removeEventListener("zobrist-game-link", onGameLink);
       session.cancel();
     };
   }, [change, hasDraft, restore, session, tell]);
@@ -538,6 +670,7 @@ export function Frame() {
     );
   }
   const { tabs, page, shownTab, documents = [], pages: pageTabs = [] } = shown;
+  const shownBoard = tabs.find(({ game }) => game === shownTab);
   const focus = focusOf(shown);
   const pair = activePair(shown);
   const share = pair?.share ?? 50;
@@ -567,10 +700,22 @@ export function Frame() {
   };
   const listProps = {
     tabs,
+    lastBoard: lastBoard(shown),
     change,
     pages,
     onAccountChange: () => tell("accountsChanged", undefined),
+    onTablebaseFilesChange: () =>
+      updateTablebaseFiles((revision) => revision + 1),
+    filesRequest,
+    onFilesShown: filesShown,
   } as const;
+  const receiving = {
+    boards: receivingBoards(shown).map(({ tab, name }) => ({
+      ...gameOf(tab, change),
+      name,
+    })),
+    databaseWritten: (path: string) => tell("databaseWritten", { path }),
+  };
   const filesTab = pageTabs.find((tab) => tab.id === shown.startPage);
   /** The page takes the open picker of the pair in view, or else a tab of its own. */
   const showPage = (chosen: PageName) => {
@@ -664,7 +809,7 @@ export function Frame() {
       {prompt}
       {draftQuestion && (
         <dialog
-          className={waitingLine}
+          className={closeQuestion}
           aria-labelledby="draft-message"
           data-block-file-drop=""
           ref={(dialog) => {
@@ -681,23 +826,25 @@ export function Frame() {
             Quit and discard unfinished comments on all boards? If Notation is
             closed, reopen it from View.
           </p>
-          <button
-            type="button"
-            className="actionButton"
-            onClick={() => {
-              setDraftQuestion(undefined);
-              change({ type: "showTab", game: draftQuestion.game });
-            }}
-          >
-            Keep editing
-          </button>
-          <button
-            type="button"
-            className="actionButton"
-            onClick={draftQuestion.discard}
-          >
-            Discard and quit
-          </button>
+          <div className={closeAnswers}>
+            <button
+              type="button"
+              className="actionButton"
+              onClick={() => {
+                setDraftQuestion(undefined);
+                change({ type: "showTab", game: draftQuestion.game });
+              }}
+            >
+              Keep editing
+            </button>
+            <button
+              type="button"
+              className="actionButton"
+              onClick={draftQuestion.discard}
+            >
+              Discard and quit
+            </button>
+          </div>
         </dialog>
       )}
       {waiting && (
@@ -713,6 +860,17 @@ export function Frame() {
             {waiting}
           </p>
         </dialog>
+      )}
+      {tour && (
+        <Tour
+          now={() => newest.current}
+          change={change}
+          newPlayer={tour === "For a new player"}
+          onClose={() => {
+            setTour(undefined);
+            if (tour === "For a new player") void ask({ type: "EndWelcome" });
+          }}
+        />
       )}
       {(problem || checkpointProblem) && (
         <p role="alert" className={problemLine}>
@@ -741,6 +899,7 @@ export function Frame() {
             )
             ?.focus();
         }}
+        onShowTour={() => setTour("From the menu")}
         onBeforeTabPress={rememberFocus}
       />
       <IconBar
@@ -752,7 +911,12 @@ export function Frame() {
             ? page
             : undefined
         }
-        onChoose={showPage}
+        assistantOpen={!!assistantOpen}
+        onAssistant={() => setAssistantOpen(!assistantOpen)}
+        onChoose={(chosen) => {
+          if (chosen === "Home") setFilesRequest("Overview");
+          showPage(chosen);
+        }}
         onOpen={(chosen) => change({ type: "openPage", page: chosen })}
         onDrag={(dragged, event) =>
           dragOver({ type: "placePage", page: dragged }, event)
@@ -779,90 +943,94 @@ export function Frame() {
       >
         <AccountRevision value={accounts}>
           <LibraryRevision value={library}>
-            <PageArea
-              {...listProps}
-              {...(filesTab?.page === "Home" && focus
-                ? paneOf(
-                    { page: filesTab.id },
-                    { type: "showPageTab", id: filesTab.id },
-                  )
-                : { active: !focus })}
-              page="Home"
-            />
-            {pageTabs.flatMap((tab) => {
-              const pane = paneOf(
-                { page: tab.id },
-                { type: "showPageTab", id: tab.id },
-              );
-              if (tab.picker) {
-                if (!pane.column) return [];
-                return [
-                  <SplitPicker
-                    key={`picker-${tab.id}`}
-                    id={tab.id}
-                    focused={sameTab(focus, { page: tab.id })}
-                    side={sides[pane.column === 1 ? 0 : 1]}
-                    change={change}
-                    isOpen={() =>
-                      !!newest.current.pages?.some(
-                        (each) => each.id === tab.id && each.picker,
-                      )
-                    }
-                  />,
-                ];
-              }
-              return [...(visited.get(tab.id) ?? [tab.page])].map(
-                (each) =>
-                  (each !== "Home" || tab !== filesTab) && (
-                    <FeedbackSteps
-                      key={`${tab.id} ${each}`}
-                      value={{ recording, setRecording }}
-                    >
-                      <PageArea
-                        {...listProps}
-                        {...(tab.page === each ? pane : { active: false })}
-                        page={each}
-                      />
-                    </FeedbackSteps>
-                  ),
-              );
-            })}
-            {documents.map((document) => (
+            <ReceivingBoards value={receiving}>
               <PageArea
-                key={documentKey(document)}
                 {...listProps}
-                {...paneOf(
-                  { document: documentKey(document) },
-                  { type: "openDocument", document },
-                )}
-                documentPath={document.path}
-                page={document.page}
+                {...(filesTab?.page === "Home" && focus
+                  ? paneOf(
+                      { page: filesTab.id },
+                      { type: "showPageTab", id: filesTab.id },
+                    )
+                  : { active: !focus })}
+                page="Home"
               />
-            ))}
+              {pageTabs.flatMap((tab) => {
+                const pane = paneOf(
+                  { page: tab.id },
+                  { type: "showPageTab", id: tab.id },
+                );
+                if (tab.picker) {
+                  if (!pane.column) return [];
+                  return [
+                    <SplitPicker
+                      key={`picker-${tab.id}`}
+                      id={tab.id}
+                      focused={sameTab(focus, { page: tab.id })}
+                      side={sides[pane.column === 1 ? 0 : 1]}
+                      change={change}
+                      isOpen={() =>
+                        !!newest.current.pages?.some(
+                          (each) => each.id === tab.id && each.picker,
+                        )
+                      }
+                    />,
+                  ];
+                }
+                return [...(visited.get(tab.id) ?? [tab.page])].map(
+                  (each) =>
+                    (each !== "Home" || tab !== filesTab) && (
+                      <FeedbackSteps
+                        key={`${tab.id} ${each}`}
+                        value={{ recording, setRecording }}
+                      >
+                        <PageArea
+                          {...listProps}
+                          {...(tab.page === each ? pane : { active: false })}
+                          page={each}
+                        />
+                      </FeedbackSteps>
+                    ),
+                );
+              })}
+              {documents.map((document) => (
+                <PageArea
+                  key={documentKey(document)}
+                  {...listProps}
+                  {...paneOf(
+                    { document: documentKey(document) },
+                    { type: "openDocument", document },
+                  )}
+                  documentPath={document.path}
+                  page={document.page}
+                />
+              ))}
+              <TablebaseFilesRevision value={tablebaseFiles}>
+                {panes.map((pane, index) => {
+                  if (!("board" in pane)) return null;
+                  const board = tabs.find((item) => item.game === pane.board);
+                  const workspace = workspaces.get(pane.board);
+                  return (
+                    board &&
+                    workspace && (
+                      <BoardWorkspace
+                        key={pane.board}
+                        tab={board}
+                        workspace={workspace}
+                        side={pair ? sides[index] : undefined}
+                        onBack={backFor(pane)}
+                        afterSave={afterSave(board.game)}
+                        focused={pane.board === shownTab}
+                        boards={boards}
+                        splitAction={splitAction}
+                        onCompare={() => setIconBarOpen(false)}
+                      />
+                    )
+                  );
+                })}
+              </TablebaseFilesRevision>
+            </ReceivingBoards>
           </LibraryRevision>
         </AccountRevision>
-        {panes.map((pane, index) => {
-          if (!("board" in pane)) return null;
-          const board = tabs.find((item) => item.game === pane.board);
-          const workspace = workspaces.get(pane.board);
-          return (
-            board &&
-            workspace && (
-              <BoardWorkspace
-                key={pane.board}
-                tab={board}
-                workspace={workspace}
-                side={pair ? sides[index] : undefined}
-                onBack={backFor(pane)}
-                afterSave={afterSave(board.game)}
-                focused={pane.board === shownTab}
-                boards={boards}
-                splitAction={splitAction}
-                onCompare={() => setIconBarOpen(false)}
-              />
-            )
-          );
-        })}
         {pair &&
           panes.map((pane, index) => (
             <button
@@ -934,6 +1102,23 @@ export function Frame() {
           </div>
         )}
       </div>
+      {assistantOpen !== undefined && (
+        <Assistant
+          open={assistantOpen}
+          board={
+            shownBoard && {
+              game: shownBoard.game,
+              name: tabName(shownBoard.picture),
+            }
+          }
+          onClose={() => {
+            setAssistantOpen(false);
+            document
+              .querySelector<HTMLElement>('nav [aria-haspopup="dialog"]')
+              ?.focus();
+          }}
+        />
+      )}
     </div>
   );
 }

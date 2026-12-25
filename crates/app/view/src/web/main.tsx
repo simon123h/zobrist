@@ -1,24 +1,47 @@
 import "@fontsource-variable/inter";
 import "./web.css";
-import { LogOut } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { IconButton } from "../controls/IconButton";
-import { Analyses, type Editor, hasChanges } from "./Analyses";
-import { type Client, message, readSession } from "./api";
+import { BoardSettingsProvider } from "../board/BoardSettings";
+import {
+  ActivityQuestion,
+  activityTextVersion as text,
+} from "../controls/ActivityQuestion";
+import { RecordActivity } from "../controls/activityEvents";
+import { ActivitySettings } from "../frame/ActivitySettings";
+import styles from "../frame/Frame.module.css";
+import { hasChanges } from "./Analyses";
+import { activityLog } from "./activityLog";
+import { type Client, message, readSession, type User } from "./api";
+import { leaveBoards, openBoards } from "./boards";
+import { type Draft, FeedbackForm } from "./Feedback";
 import {
   type LockedDraft,
   Login,
   loginMessage,
+  NoAccess,
   openSession,
   type Session,
 } from "./Login";
-import { References } from "./References";
+import { sitePages, useSignOut } from "./pages";
+import { keepSentGame } from "./sentGame";
+import { startWebTheme } from "./theme";
 
-const initialError = loginMessage(
-  new URLSearchParams(location.search).get("login"),
-);
+const { closeAnswers, closeQuestion } = styles;
+const address = new URLSearchParams(location.search);
+const codeRequested = address.has("access-code");
+const AppFrame = lazy(() => import("./AppFrame"));
+void openBoards().catch(() => {});
+const initialError = loginMessage(address.get("login"));
+keepSentGame();
 if (initialError) history.replaceState(null, "", location.pathname);
 
 function App() {
@@ -30,11 +53,12 @@ function App() {
         draft?: LockedDraft & { method: "google" | "code" };
       }
   >();
-  const [google, setGoogle] = useState(false);
+  const [google, setGoogle] = useState<boolean>();
   const api = session && "api" in session ? session.api : undefined;
   const draft = session && "draft" in session ? session.draft : undefined;
   const signOut = useCallback(() => setSession({ error: "" }), []);
   const expired = useCallback((api: Client, error: string) => {
+    leaveBoards(api);
     setSession((current) => {
       if (!current || !("api" in current) || current.api !== api)
         return current;
@@ -49,18 +73,24 @@ function App() {
       };
     });
   }, []);
-  const edit = useCallback(
-    (editor?: Editor) => {
+  const update = useCallback(
+    (user: User) => {
+      if (api && user.state !== "active") leaveBoards(api);
       setSession((current) =>
         current && "api" in current && current.api === api
-          ? { ...current, editor }
+          ? { ...current, user }
           : current,
       );
     },
     [api],
   );
 
-  useUnloadWarning(!!draft);
+  const locked =
+    !!session &&
+    "api" in session &&
+    session.user.state !== "active" &&
+    hasChanges(session.editor);
+  useUnloadWarning(!!draft || locked);
 
   useEffect(() => {
     async function resume() {
@@ -90,11 +120,24 @@ function App() {
         <h1 className="brand">Zobrist</h1>
       </main>
     );
-  if ("api" in session)
-    return <Workspace {...session} edit={edit} signOut={signOut} />;
+  if ("api" in session) {
+    const { api, user } = session;
+    if (user.state !== "active")
+      return (
+        <NoAccess
+          user={user}
+          nonce={api.nonce}
+          dirty={locked}
+          check={async () => update(await api.me())}
+          signOut={signOut}
+        />
+      );
+    return <Workspace {...session} update={update} signOut={signOut} />;
+  }
   return (
     <Login
       google={google}
+      code={codeRequested}
       resume={session.resume ?? false}
       error={session.error}
       recovery={draft?.method}
@@ -121,31 +164,74 @@ function useUnloadWarning(enabled: boolean) {
   }, [enabled]);
 }
 
+function showModal(dialog: HTMLDialogElement | null) {
+  dialog?.showModal();
+}
+
+/** A dialog that is open in the hidden page blocks everything but a dialog above it. */
+function OfflineNotice({ retry }: { retry: () => void }) {
+  return (
+    <dialog
+      className={closeQuestion}
+      ref={showModal}
+      aria-labelledby="offline-message"
+      onClose={retry}
+    >
+      <h2 id="offline-message">Could not verify your session.</h2>
+      <form method="dialog" className={closeAnswers}>
+        <button type="submit" className="actionButton mainButton">
+          Try again
+        </button>
+      </form>
+    </dialog>
+  );
+}
+
 function Workspace({
   api,
   user,
-  editor,
-  edit,
+  update,
   signOut,
-}: Session & { edit: (editor?: Editor) => void; signOut: () => void }) {
-  const [theme, setTheme] = useState("System");
+}: Session & {
+  update: (user: User) => void;
+  signOut: () => void;
+}) {
   const [generation, setGeneration] = useState(0);
-  const [closed, setClosed] = useState(false);
-  const active = editor ?? (closed ? undefined : { title: "", pgn: "*" });
-  const [pending, setPending] = useState(false);
-  const saving = !!editor?.saving || pending;
-  const [expiring, setExpiring] = useState(false);
   const [status, setStatus] = useState<"ready" | "checking" | "offline">(
     "ready",
   );
   const [retry, setRetry] = useState(0);
-  const [collections, setCollections] = useState(user.collections);
-  const dirty = hasChanges(editor);
+  const [feedback, setFeedback] = useState<Draft>({ text: "" });
+  const [activity] = useState(() => activityLog(api, user.id));
+  const answer = useSyncExternalStore(activity.subscribe, activity.current);
+  const unsaved = useSyncExternalStore(activity.subscribe, activity.unsaved);
+  const [declined, setDeclined] = useState(false);
+  useEffect(() => {
+    void activity.read();
+    // Before the listener that ends a session with an access code, which drops all entries.
+    window.addEventListener("pagehide", activity.leave);
+    return () => {
+      window.removeEventListener("pagehide", activity.leave);
+      activity.close();
+    };
+  }, [activity]);
   useEffect(() => api.watchErrors(window), [api]);
-  useEffect(() => api.watchSession(() => setExpiring(true)), [api]);
+  useEffect(
+    () =>
+      api.watchAccess(async () => {
+        const verified = await api.me().catch(() => undefined);
+        if (verified && verified.state !== "active") update(verified);
+      }),
+    [api, update],
+  );
+  // The open games outlast the session, so its end needs no warning.
+  useEffect(() => api.watchSession(() => {}), [api]);
   useEffect(() => {
     if (!api.nonce) {
-      const leave = () => flushSync(signOut);
+      const leave = () => {
+        leaveBoards(api);
+        flushSync(signOut);
+      };
       window.addEventListener("pagehide", leave);
       return () => window.removeEventListener("pagehide", leave);
     }
@@ -163,7 +249,7 @@ function Workspace({
       try {
         const verified = await api.me(signal);
         if (signal.aborted) return;
-        setCollections(verified.collections);
+        if (verified.state !== "active") return update(verified);
         setStatus("ready");
       } catch {
         if (!signal.aborted) setStatus("offline");
@@ -188,115 +274,66 @@ function Workspace({
       window.removeEventListener("focus", validate);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [api, retry, signOut]);
-  useUnloadWarning(dirty || saving);
-  useLayoutEffect(() => {
-    const light = window.matchMedia("(prefers-color-scheme: light)");
-    const page = document.documentElement;
-    const follow = () => {
-      if (theme === "Light" || (theme === "System" && light.matches))
-        page.setAttribute("data-theme", "light");
-      else page.removeAttribute("data-theme");
-    };
-    follow();
-    light.addEventListener("change", follow);
-    return () => {
-      light.removeEventListener("change", follow);
-      page.removeAttribute("data-theme");
-    };
-  }, [theme]);
+  }, [api, retry, signOut, update]);
+  const { signingOut, question: signOutQuestion } = useSignOut({
+    api,
+    account: user.id,
+    signOut,
+    reopen: () => setGeneration(generation + 1),
+  });
 
+  const offline = status === "offline" && (
+    <OfflineNotice key={retry} retry={() => setRetry(retry + 1)} />
+  );
+  const question = answer === null && !declined && (
+    <ActivityQuestion
+      share={() => activity.change({ log: "yes", topics: true, text })}
+      decline={() => {
+        setDeclined(true);
+        void activity.change({ log: "no", text });
+      }}
+    />
+  );
+  const privacy = answer !== undefined && (
+    <ActivitySettings
+      answer={answer}
+      unsaved={unsaved}
+      change={activity.change}
+      forget={activity.forget}
+    />
+  );
   return (
-    <>
-      {status === "offline" && (
-        <p className="notice" role="alert">
-          Could not verify your session.{" "}
-          <button type="button" onClick={() => setRetry(retry + 1)}>
-            Try again
-          </button>
-        </p>
-      )}
+    <RecordActivity value={activity.record}>
+      {question}
+      {signOutQuestion}
+      {offline}
       <div hidden={status !== "ready"}>
-        {expiring && dirty && !saving && (
-          <p className="notice" role="alert">
-            Your session ends in less than a minute. Save your changes now.
-          </p>
-        )}
-        <Analyses
+        <AppFrame
           key={generation}
           api={api}
-          editor={active}
-          edit={edit}
-          shown={status === "ready"}
-          onPending={setPending}
-          onClose={() => setClosed(true)}
-          theme={theme}
-          setTheme={setTheme}
-          account={
-            <>
-              <span className="user truncate" title={user.name}>
-                {user.name}
-              </span>
-              <form action="/auth/logout" method="post" autoComplete="off">
-                {api.nonce && (
-                  <input type="hidden" name="nonce" value={api.nonce} />
-                )}
-                <IconButton
-                  name="Sign out"
-                  icon={LogOut}
-                  disabled={saving}
-                  onClick={(event) => {
-                    if (
-                      dirty &&
-                      !window.confirm("Discard unsaved changes and sign out?")
-                    )
-                      return;
-                    if (!api.nonce) return signOut();
-                    edit();
-                    api.notifySignOut();
-                    window.removeEventListener("beforeunload", warn);
-                    event.currentTarget.form?.requestSubmit();
-                  }}
-                />
-              </form>
-            </>
-          }
-          collections={collections}
-          cloud={(panel) => (
-            <References
-              {...panel}
-              api={api}
-              collections={collections}
-              onRevoked={(id) =>
-                setCollections((current) =>
-                  current.filter((item) => item.id !== id),
-                )
-              }
-              analyze={(game, ply) => {
-                if (
-                  saving ||
-                  (dirty &&
-                    !window.confirm(
-                      "Discard unsaved changes and start a new analysis?",
-                    ))
-                )
-                  return;
-                window.scrollTo(0, 0);
-                edit({
-                  title: `${game.white} vs ${game.black}`,
-                  pgn: game.pgn,
-                  place: Array.from({ length: ply }, () => 0),
-                });
-                setGeneration(generation + 1);
-              }}
-            />
-          )}
+          account={user.id}
+          site={sitePages({
+            api,
+            account: user,
+            signingOut,
+            feedback: (
+              <FeedbackForm api={api} draft={feedback} setDraft={setFeedback} />
+            ),
+            privacy,
+          })}
         />
       </div>
-    </>
+    </RecordActivity>
   );
 }
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing root in web.html");
-createRoot(root).render(<App />);
+startWebTheme();
+createRoot(root).render(
+  <Suspense>
+    <BoardSettingsProvider>
+      <App />
+    </BoardSettingsProvider>
+  </Suspense>,
+);

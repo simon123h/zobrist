@@ -179,10 +179,6 @@
 .shortcutsDialog {
   width: min(var(--dialog-width), 90vw);
   padding: var(--collection-gap);
-  border: 1px solid var(--button-line-color);
-  border-radius: var(--entry-corner-radius);
-  background: var(--background-color);
-  color: inherit;
 }
 
 /* Wide enough for two columns of shortcut groups. */

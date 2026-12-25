@@ -39,7 +39,7 @@ export const roles = [
   "knight",
   "pawn",
 ] as const;
-type Piece = { color: Side; role: (typeof roles)[number] };
+export type Piece = { color: Side; role: (typeof roles)[number] };
 type TypedField = { field: "fen" | "enPassant"; text: string };
 type Description = { position: PositionDraft; raw: TypedField | null };
 export type PositionSetup = Description & {

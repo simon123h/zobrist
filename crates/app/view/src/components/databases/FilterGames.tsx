@@ -1,39 +1,25 @@
 import { Bookmark, X } from "lucide-react";
-import { useId, useState } from "react";
+import { type KeyboardEvent, useId, useState } from "react";
 import collection from "../../controls/CollectionPage.module.css";
+import { noFilters, noMaterial, noPosition } from "../../controls/gameQuery";
 import type { CollectionCard } from "../../generated/CollectionCard";
 import type { DatabaseGameQuery } from "../../generated/DatabaseGameQuery";
 import type { HeaderFilters } from "../../generated/HeaderFilters";
 import type { RatedPlayers } from "../../generated/RatedPlayers";
 import { errorText } from "../../ipc";
+import { AnnotationFields, activeAnnotations } from "./FilterAnnotations";
 import styles from "./FilterGames.module.css";
+import { activeMaterial, MaterialFields } from "./FilterMaterial";
+import { activePosition, PositionFields } from "./FilterPosition";
 import { useGamePage } from "./gamePage";
 
 const { button, confirmation, confirmationActions, confirmButton } = collection;
 const { refusal, title } = collection;
 const { bar, chip, roomy, saved, fields, range, wide } = styles;
-const { results, naming, actions, spread } = styles;
+const { choices, naming, actions, spread, tabs, pages } = styles;
 
-export const noFilters: Pick<DatabaseGameQuery, "player" | "event" | "extra"> =
-  {
-    player: null,
-    event: null,
-    extra: {
-      players: [],
-      tournament: null,
-      opponent: "",
-      white: "",
-      black: "",
-      since: null,
-      until: null,
-      eco_from: "",
-      eco_through: "",
-      elo_from: null,
-      elo_through: null,
-      elo_of: "Both",
-      results: [],
-    },
-  };
+const pageNames = ["Game", "Annotations", "Material", "Position"] as const;
+type PageName = (typeof pageNames)[number];
 
 const ratedPlayers: Record<RatedPlayers, string> = {
   Both: "both players",
@@ -53,40 +39,50 @@ function span(from: string | number | null, through: string | number | null) {
   return from === through ? `${from}` : `${from}–${through}`;
 }
 
-type ActiveFilter = { text: string; without: DatabaseGameQuery };
+type ActiveFilter = {
+  text: string;
+  without: DatabaseGameQuery;
+  page: PageName;
+};
 
 /** The players and the tournament chosen in their lists. The filter window has no field for them. */
 function chosenNames(query: DatabaseGameQuery): ActiveFilter[] {
   const { extra } = query;
-  const without = (change: Partial<HeaderFilters>) => ({
-    ...query,
-    extra: { ...extra, ...change },
-    page: 1,
+  const chosen = (
+    text: string,
+    change: Partial<HeaderFilters>,
+  ): ActiveFilter => ({
+    text,
+    without: { ...query, extra: { ...extra, ...change }, page: 1 },
+    page: "Game",
   });
   return [
-    ...extra.players.map((name) => ({
-      text: `Player is ${name}`,
-      without: without({
+    ...extra.players.map((name) =>
+      chosen(`Player is ${name}`, {
         players: extra.players.filter((other) => other !== name),
       }),
-    })),
+    ),
+    ...(extra.white_player === null
+      ? []
+      : [chosen(`White is ${extra.white_player}`, { white_player: null })]),
+    ...(extra.black_player === null
+      ? []
+      : [chosen(`Black is ${extra.black_player}`, { black_player: null })]),
     ...(extra.tournament === null
       ? []
-      : [
-          {
-            text: `Tournament is ${extra.tournament}`,
-            without: without({ tournament: null }),
-          },
-        ]),
+      : [chosen(`Tournament is ${extra.tournament}`, { tournament: null })]),
   ];
 }
 
 /** The filters in effect, each with the query that lacks only this one. */
 export function activeFilters(query: DatabaseGameQuery) {
-  const { player, event, extra } = query;
+  const { player, event, extra, annotations, material, position } = query;
   const found = chosenNames(query);
-  const add = (text: string, change: Partial<DatabaseGameQuery>) =>
-    found.push({ text, without: { ...query, ...change, page: 1 } });
+  const add = (
+    text: string,
+    change: Partial<DatabaseGameQuery>,
+    page: PageName = "Game",
+  ) => found.push({ text, without: { ...query, ...change, page: 1 }, page });
   const addExtra = (text: string, change: Partial<HeaderFilters>) =>
     add(text, { extra: { ...extra, ...change } });
   if (player) add(`Player: ${player}`, { player: null });
@@ -115,6 +111,12 @@ export function activeFilters(query: DatabaseGameQuery) {
     );
     addExtra(names.map(([, name]) => name).join(" or "), { results: [] });
   }
+  for (const [text, without] of activeAnnotations(annotations))
+    add(text, { annotations: without }, "Annotations");
+  const pieces = activeMaterial(material);
+  if (pieces) add(pieces, { material: noMaterial }, "Material");
+  const placed = activePosition(position);
+  if (placed) add(placed, { position: noPosition }, "Position");
   return found;
 }
 
@@ -197,14 +199,15 @@ export function FilterGames({
 }) {
   const id = useId();
   const [draft, setDraft] = useState({ ...query, page: 1 });
+  const [shown, setShown] = useState<PageName>("Game");
   const [label, setLabel] = useState<string>();
   const [failure, setFailure] = useState("");
   const { extra } = draft;
   const chosen = chosenNames(draft);
   const answer = useGamePage(path, draft, refresh);
-  const page = answer?.query === draft ? answer.page : undefined;
-  const refused = typeof page === "string" ? page : "";
-  const total = typeof page === "object" ? page.total : undefined;
+  const games = answer?.query === draft ? answer.page : undefined;
+  const refused = typeof games === "string" ? games : "";
+  const total = typeof games === "object" ? games.total : undefined;
   const name = label?.trim() ?? "";
   const taken = card.searches.some(
     (search) => search.name.toLowerCase() === name.toLowerCase(),
@@ -213,6 +216,25 @@ export function FilterGames({
   function change(next: Partial<HeaderFilters>) {
     setDraft({ ...draft, extra: { ...extra, ...next } });
   }
+  const active = activeFilters(draft);
+  function chooseTab(event: KeyboardEvent<HTMLDivElement>) {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const index = pageNames.indexOf(shown) + step + pageNames.length;
+    const next = pageNames[index % pageNames.length];
+    if (!next) return;
+    setShown(next);
+    document.getElementById(`${id}-${next}`)?.focus();
+  }
+  // Every page keeps its place in the window, which so has the same size on all of them.
+  const page = (name: PageName) => ({
+    id: `${id}-${name}-page`,
+    role: "tabpanel",
+    "aria-labelledby": `${id}-${name}`,
+    className: fields,
+    inert: shown !== name,
+  });
   async function save(searches: CollectionCard["searches"]) {
     setFailure("");
     try {
@@ -312,98 +334,153 @@ export function FilterGames({
           <FilterChips filters={chosen} apply={setDraft} />
         </fieldset>
       )}
+      <div
+        role="tablist"
+        aria-label="Filters"
+        className={tabs}
+        onKeyDown={chooseTab}
+      >
+        {pageNames.map((name) => {
+          const used = active.some((filter) => filter.page === name);
+          return (
+            <button
+              key={name}
+              id={`${id}-${name}`}
+              type="button"
+              role="tab"
+              aria-selected={shown === name}
+              aria-controls={`${id}-${name}-page`}
+              tabIndex={shown === name ? 0 : -1}
+              title={used ? "Has active filters" : undefined}
+              data-used={used || undefined}
+              onClick={() => setShown(name)}
+            >
+              {name}
+            </button>
+          );
+        })}
+      </div>
       <form
         id={id}
-        className={fields}
+        className={pages}
         onSubmit={(event) => {
           event.preventDefault();
           if (!refused) apply(draft);
         }}
       >
-        <label>
-          Player
-          <input
-            type="text"
-            placeholder="Either colour"
-            value={draft.player ?? ""}
-            onChange={(event) =>
-              setDraft({ ...draft, player: event.target.value || null })
+        <div {...page("Game")}>
+          <label>
+            Player
+            <input
+              type="text"
+              placeholder="Either colour"
+              value={draft.player ?? ""}
+              onChange={(event) =>
+                setDraft({ ...draft, player: event.target.value || null })
+              }
+            />
+          </label>
+          {text("opponent", "Opponent")}
+          {text("white", "White")}
+          {text("black", "Black")}
+          <label className={wide}>
+            Event
+            <input
+              type="text"
+              value={draft.event ?? ""}
+              onChange={(event) =>
+                setDraft({ ...draft, event: event.target.value || null })
+              }
+            />
+          </label>
+          <fieldset>
+            <legend>Years</legend>
+            <div className={range}>
+              {number("since", "From year")}
+              {number("until", "Through year")}
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>ECO codes</legend>
+            <div className={range}>
+              {code("eco_from", "From ECO code")}
+              {code("eco_through", "Through ECO code")}
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Elo</legend>
+            <div className={range}>
+              {number("elo_from", "From Elo")}
+              {number("elo_through", "Through Elo")}
+            </div>
+          </fieldset>
+          <label>
+            Elo of
+            <select
+              value={extra.elo_of}
+              onChange={(event) => {
+                const { value } = event.target;
+                if (value === "Both" || value === "One" || value === "Average")
+                  change({ elo_of: value });
+              }}
+            >
+              <option value="Both">Both players</option>
+              <option value="One">At least one player</option>
+              <option value="Average">Average of both players</option>
+            </select>
+          </label>
+          <fieldset className={wide}>
+            <legend>Results</legend>
+            <div className={choices}>
+              {resultNames.map(([value, caption]) => {
+                const checked = extra.results.includes(value);
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={checked}
+                    onClick={() =>
+                      change({
+                        results: checked
+                          ? extra.results.filter((other) => other !== value)
+                          : [...extra.results, value],
+                      })
+                    }
+                  >
+                    {caption}
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+        </div>
+        <div {...page("Annotations")}>
+          <AnnotationFields
+            annotations={draft.annotations}
+            change={(next) =>
+              setDraft({
+                ...draft,
+                annotations: { ...draft.annotations, ...next },
+              })
             }
           />
-        </label>
-        {text("opponent", "Opponent")}
-        {text("white", "White")}
-        {text("black", "Black")}
-        <label className={wide}>
-          Event
-          <input
-            type="text"
-            value={draft.event ?? ""}
-            onChange={(event) =>
-              setDraft({ ...draft, event: event.target.value || null })
+        </div>
+        <div {...page("Material")}>
+          <MaterialFields
+            material={draft.material}
+            change={(next) =>
+              setDraft({ ...draft, material: { ...draft.material, ...next } })
             }
           />
-        </label>
-        <fieldset>
-          <legend>Years</legend>
-          <div className={range}>
-            {number("since", "From year")}
-            {number("until", "Through year")}
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>ECO codes</legend>
-          <div className={range}>
-            {code("eco_from", "From ECO code")}
-            {code("eco_through", "Through ECO code")}
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Elo</legend>
-          <div className={range}>
-            {number("elo_from", "From Elo")}
-            {number("elo_through", "Through Elo")}
-          </div>
-        </fieldset>
-        <label>
-          Elo of
-          <select
-            value={extra.elo_of}
-            onChange={(event) => {
-              const { value } = event.target;
-              if (value === "Both" || value === "One" || value === "Average")
-                change({ elo_of: value });
-            }}
-          >
-            <option value="Both">Both players</option>
-            <option value="One">At least one player</option>
-            <option value="Average">Average of both players</option>
-          </select>
-        </label>
-        <fieldset className={wide}>
-          <legend>Results</legend>
-          <div className={results}>
-            {resultNames.map(([value, caption]) => {
-              const checked = extra.results.includes(value);
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={checked}
-                  onClick={() =>
-                    change({
-                      results: checked
-                        ? extra.results.filter((other) => other !== value)
-                        : [...extra.results, value],
-                    })
-                  }
-                >
-                  {caption}
-                </button>
-              );
-            })}
-          </div>
-        </fieldset>
+        </div>
+        <div {...page("Position")}>
+          <PositionFields
+            position={draft.position}
+            change={(next) =>
+              setDraft({ ...draft, position: { ...draft.position, ...next } })
+            }
+          />
+        </div>
       </form>
       {label !== undefined && (
         <form

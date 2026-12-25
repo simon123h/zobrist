@@ -14,6 +14,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  Answered,
   type App,
   BoardIdentity,
   type DatabaseControls,
@@ -31,7 +32,6 @@ import type { MoveSquares } from "../../generated/MoveSquares";
 import { errorText } from "../../ipc";
 import { CloudPane } from "./CloudPane";
 import { Comparison, MatchingGames } from "./Comparison";
-import { ReferenceSelect } from "./DatabaseChoices";
 import { pageSize } from "./DatabaseGames";
 import styles from "./DatabasePane.module.css";
 import {
@@ -40,9 +40,10 @@ import {
   openPositionGame,
   useDatabases,
 } from "./DatabasesPage";
-import { ExplorerPane, exampleCount } from "./ExplorerPane";
-import { repertoireRoles } from "./Library";
+import { ExplorerPane } from "./ExplorerPane";
+import { isRepertoireFor } from "./Library";
 import { LineCheck } from "./LineCheck";
+import { MovesAndGames } from "./MovesAndGames";
 import {
   cloudAt,
   cloudDestination,
@@ -56,8 +57,9 @@ import {
 } from "./positionSearch";
 import { YearFilter } from "./YearFilter";
 
+const { title } = styles;
 const { panel, heading, tabs, content, message, refusal, paging } = styles;
-const { movesArea, gamesArea } = styles;
+const { gamesArea } = styles;
 type Tab = "Moves" | "Games";
 
 /** The tiles that the Cloud button opened. A tile of a copied layout is not one of them. */
@@ -70,6 +72,7 @@ export function DatabaseTools({
   addReference,
   references,
 }: DatabaseControls) {
+  const answered = use(Answered);
   const { entries, error } = useDatabases(false);
   // A tile changes its source without drawing these tools, so the Cloud menu draws them when it opens.
   const [, setOpened] = useState(0);
@@ -79,7 +82,9 @@ export function DatabaseTools({
     target?.comparing ?? inactive,
   );
   const closeComparison = comparing ? closeTile : undefined;
-  const cloudPanel = references?.find(({ tile }) => cloudPanels.has(tile));
+  const cloudPanel = references?.find(
+    ({ tile }) => cloudPanels.has(tile) || !answered("SearchDatabasePosition"),
+  );
   const cloud = cloudPanel && positionSearch(cloudPanel.tile);
   // The panel can turn into a comparison and back.
   const showsCloud =
@@ -112,19 +117,21 @@ export function DatabaseTools({
   }
   const lichessPanel = (source: ExplorerDatabase) =>
     references?.find(({ tile }) => positionSearch(tile).explorer() === source);
-  const otherEntries: MenuEntries = [
-    { separator: "explorer" },
-    ...explorerSources.map((source) => ({
-      name: `Lichess ${source}`,
-      disabled: !addReference && !lichessPanel(source),
-      run: () => {
-        const open = lichessPanel(source);
-        if (open) return open.reveal();
-        const target = addReference?.();
-        if (target) positionSearch(target).setExplorer(source);
-      },
-    })),
-  ];
+  const otherEntries: MenuEntries = answered("LookupExplorer")
+    ? [
+        { separator: "explorer" },
+        ...explorerSources.map((source) => ({
+          name: `Lichess ${source}`,
+          disabled: !addReference && !lichessPanel(source),
+          run: () => {
+            const open = lichessPanel(source);
+            if (open) return open.reveal();
+            const target = addReference?.();
+            if (target) positionSearch(target).setExplorer(source);
+          },
+        })),
+      ]
+    : [];
   const cloudEntries: MenuEntries = collections.length
     ? collections.map((entry) => ({
         name: entry.name,
@@ -150,62 +157,64 @@ export function DatabaseTools({
       ];
   return (
     <>
-      <ToolbarButton
-        icon={Database}
-        label={closeComparison ? "Close comparison" : "Compare"}
-        title={
-          closeComparison
-            ? "Close database comparison"
-            : "Compare databases at this position"
-        }
-        active={Boolean(closeComparison)}
-        run={closeComparison ?? showComparison}
-        optionsLabel="Database options"
-        onOpen={loadDatabases}
-        entries={[
-          {
-            name: "Choose comparison sources…",
-            disabled: !showComparison,
-            run: () => {
-              const target = showComparison?.();
-              if (target) positionSearch(target).requestSources(true);
+      {answered("CompareDatabasePosition") && (
+        <ToolbarButton
+          icon={Database}
+          label={closeComparison ? "Close comparison" : "Compare"}
+          title={
+            closeComparison
+              ? "Close database comparison"
+              : "Compare databases at this position"
+          }
+          active={Boolean(closeComparison)}
+          run={closeComparison ?? showComparison}
+          optionsLabel="Database options"
+          onOpen={loadDatabases}
+          entries={[
+            {
+              name: "Choose comparison sources…",
+              disabled: !showComparison,
+              run: () => {
+                const target = showComparison?.();
+                if (target) positionSearch(target).requestSources(true);
+              },
             },
-          },
-          { separator: "references" },
-          ...(entries?.length
-            ? entries.map(({ name, path }) => ({
-                name:
-                  entries.some(
-                    (other) => other.name === name && other.path !== path,
-                  ) ||
-                  explorerSources.some(
-                    (source) =>
-                      `Lichess ${source}` === name.replace(/\.zobrist$/i, ""),
-                  )
-                    ? path
-                    : name.replace(/\.zobrist$/i, ""),
-                disabled: !addReference,
-                run: () => {
-                  const target = addReference?.();
-                  if (!target) return;
-                  const view = positionSearch(target);
-                  view.compare(undefined);
-                  view.select(path);
-                },
-              }))
-            : [
-                {
+            { separator: "references" },
+            ...(entries?.length
+              ? entries.map(({ name, path }) => ({
                   name:
-                    error?.message ??
-                    (entries
-                      ? "Add a collection in Files"
-                      : "Loading databases…"),
-                  disabled: true,
-                  run: () => {},
-                },
-              ]),
-        ]}
-      />
+                    entries.some(
+                      (other) => other.name === name && other.path !== path,
+                    ) ||
+                    explorerSources.some(
+                      (source) =>
+                        `Lichess ${source}` === name.replace(/\.zobrist$/i, ""),
+                    )
+                      ? path
+                      : name.replace(/\.zobrist$/i, ""),
+                  disabled: !addReference,
+                  run: () => {
+                    const target = addReference?.();
+                    if (!target) return;
+                    const view = positionSearch(target);
+                    view.compare(undefined);
+                    view.select(path);
+                  },
+                }))
+              : [
+                  {
+                    name:
+                      error?.message ??
+                      (entries
+                        ? "Add a database in Files"
+                        : "Loading databases…"),
+                    disabled: true,
+                    run: () => {},
+                  },
+                ]),
+          ]}
+        />
+      )}
       <CloudButton
         active={showsCloud}
         disabled={cloudFull}
@@ -250,7 +259,7 @@ export function RepertoireHints({
   const search = positionSearch(use(BoardIdentity));
   const { revision, turn } = game.picture;
   const paths = (entries ?? [])
-    .filter(({ path }) => cards[path]?.role === repertoireRoles[turn])
+    .filter(({ path }) => isRepertoireFor(turn, cards[path]))
     .map(({ path }) => path);
   const query = { game: game.id, revision, paths };
   const key = JSON.stringify([query, paths.map((path) => versions.get(path))]);
@@ -279,6 +288,12 @@ export function RepertoireHints({
 export function DatabasePane({ game, app }: { game: Game; app: App }) {
   const view = positionSearch(use(FaceIdentity));
   const source = useSyncExternalStore(view.subscribe, view.remote);
+  const cloudOnly = !use(Answered)("SearchDatabasePosition");
+  useEffect(() => {
+    // The tile starts at the list of collections, which sends no position.
+    if (cloudOnly && source !== "Cloud") view.setCloud();
+  }, [cloudOnly, source, view]);
+  if (cloudOnly && source !== "Cloud") return null;
   if (source === "Cloud") return <CloudPane game={game} app={app} />;
   if (source)
     return <ExplorerPane key={source} game={game} app={app} source={source} />;
@@ -330,13 +345,13 @@ function LocalPane({ game, app }: { game: Game; app: App }) {
     return (
       <section className={panel} aria-label="Databases">
         <div className={heading}>
-          <ReferenceSelect entries={[]} view={positionSearch(face)} value="" />
+          <strong className={title}>Database</strong>
         </div>
         <p className={error ? refusal : message} role="status">
           {error?.message ??
             (entries
-              ? "Add a collection or import a PGN in Files."
-              : "Loading collections…")}
+              ? "Add a database or import a PGN in Files."
+              : "Loading databases…")}
         </p>
       </section>
     );
@@ -350,11 +365,26 @@ function LocalPane({ game, app }: { game: Game; app: App }) {
   return (
     <section className={panel} aria-label="Databases">
       <div className={heading}>
-        <ReferenceSelect
-          entries={entries}
-          view={positionSearch(face)}
+        <select
+          aria-label="Reference database"
           value={source.path}
-        />
+          title={source.path}
+          onChange={(event) => select(event.target.value)}
+        >
+          {entries.map(({ path, name }) => (
+            <option key={path} value={path} title={path}>
+              {entries.some(
+                (other) => other.name === name && other.path !== path,
+              ) ||
+              explorerSources.some(
+                (source) =>
+                  name.replace(/\.zobrist$/i, "") === `Lichess ${source}`,
+              )
+                ? path
+                : name}
+            </option>
+          ))}
+        </select>
         <div className={tabs}>
           {(["Moves", "Games"] as const).map((name) => (
             <button
@@ -395,7 +425,7 @@ function LocalPane({ game, app }: { game: Game; app: App }) {
               type="button"
               onClick={() => compare([])}
               aria-label="Compare databases in this tile"
-              title="Compare collections at this position"
+              title="Compare databases at this position"
             >
               <Columns2 size={15} aria-hidden="true" />
               <span>Compare</span>
@@ -538,7 +568,7 @@ function Results({
   const { page, san } = query;
   const first = (page - 1) * pageSize + 1;
   const short = tab === "Moves";
-  const rows = short ? answer.rows.slice(0, exampleCount) : answer.rows;
+  const { rows } = answer;
   const failure = openError && (
     <p className={refusal} role="alert">
       {openError}
@@ -613,28 +643,34 @@ function Results({
     <>
       {failure}
       {answer.moves.length ? (
-        <div className={movesArea}>
-          <ContinuationTable
-            moves={answer.moves.map(({ play, ...move }) => ({
-              ...move,
-              play:
-                play &&
-                (() => {
-                  void game
-                    .edit({ type: "PlayMove", ...play })
-                    .catch((error) => setOpenError(errorText(error)));
-                }),
-            }))}
-            showGames={(san) => {
-              if (query.san !== san) select(san);
-              showGames();
-            }}
-          />
-        </div>
+        <MovesAndGames
+          moves={
+            <ContinuationTable
+              moves={answer.moves.map(({ play, ...move }) => ({
+                ...move,
+                play:
+                  play &&
+                  (() => {
+                    void game
+                      .edit({ type: "PlayMove", ...play })
+                      .catch((error) => setOpenError(errorText(error)));
+                  }),
+              }))}
+              showGames={(san) => {
+                if (query.san !== san) select(san);
+                showGames();
+              }}
+            />
+          }
+        >
+          <div className={gamesArea}>{games}</div>
+        </MovesAndGames>
       ) : (
-        <p className={message}>All matching games end here.</p>
+        <>
+          <p className={message}>All matching games end here.</p>
+          <div className={gamesArea}>{games}</div>
+        </>
       )}
-      <div className={gamesArea}>{games}</div>
     </>
   );
 }

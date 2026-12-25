@@ -13,6 +13,7 @@ import { expect } from "@wdio/globals";
 import { showBoardTile } from "./board";
 import { openEngines } from "./engine-session";
 import { pick } from "./file-picker";
+import { nativeClick } from "./native-pointer";
 import { removeFolder } from "./remove-folder";
 
 const screenshots = fileURLToPath(
@@ -70,8 +71,13 @@ describe("an engine line in the notation", () => {
           session.$(
             `section[aria-label="Engine analysis"] li:nth-child(${rank})`,
           );
-        const insert = (rank = 2) =>
-          row(rank).$("button=Add variation").click();
+        async function insert(rank = 2) {
+          await row(rank).$("button").click();
+          await session
+            .$('[role="menu"][aria-label="Engine tools"]')
+            .$("aria/Copy to notation")
+            .click();
+        }
         const exportGame = () =>
           session.execute(`
           return window.__TAURI_INTERNALS__.invoke("answer", {request:{type:"GamePgn", game:1}})
@@ -96,7 +102,11 @@ describe("an engine line in the notation", () => {
         ).toBeDisplayed();
         await session.$("nav").$("aria/Files").click();
         await pick("File", file, session);
-        await session.$("main:not([hidden]) table tbody tr").click();
+        await nativeClick(
+          session,
+          session.$("main:not([hidden]) table tbody tr"),
+          "double",
+        );
         await showBoardTile("Engine", session);
         await expect(row().$("span")).toHaveText(sicilian);
         await holdClick(1);

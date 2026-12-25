@@ -7,30 +7,6 @@
   color: var(--refusal-color);
 }
 
-.empty {
-  display: grid;
-  justify-items: center;
-  gap: var(--tab-strip-gap);
-  margin-top: var(--collection-inset);
-  padding: var(--collection-gap) var(--collection-inset);
-  border: 1px dashed var(--field-line-color);
-  border-radius: var(--user-icon-radius);
-  color: var(--file-line-color);
-  text-align: center;
-}
-
-.empty svg {
-  margin-bottom: var(--tab-strip-gap);
-  color: var(--analysis-accent);
-  stroke-width: var(--icon-button-icon-stroke);
-}
-
-.empty p {
-  margin: 0;
-  color: var(--text-color);
-  font-weight: var(--analysis-main-weight);
-}
-
 .path {
   display: block;
   margin-top: var(--user-caption-gap);

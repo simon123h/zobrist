@@ -33,6 +33,14 @@ const boardTab = (app: App, place: number) =>
 const divider = (app: App) => app.$('[aria-label="Pane divider"]');
 const pane = (app: App, side: "Left" | "Right") =>
   app.$(`main[aria-label="${side} pane"]`);
+/** Leaves unsent PGN text in a Files pane, which marks that pane as its own. */
+async function draftPgn(files: Target, text: string) {
+  await files.$("button=Open").click();
+  await files.$('[role="menuitem"][aria-label="Paste PGN…"]').click();
+  const draft = files.$("aria/PGN text");
+  await draft.setValue(text);
+  return draft;
+}
 const heading = (app: App) => app.$("main:not([hidden]) h1");
 const hint = (app: App, side: "left" | "right") =>
   app.$(`div=Place on ${side}`);
@@ -109,14 +117,14 @@ async function drag(
   await app.pause(200);
 }
 
-/** The first row of each page: the Files toolbar, the page's own row of commands or heading, or its title. */
+/** The first row of each page: the Files toolbar, the page's own row of commands, or its title. */
 const firstRows = {
   Files: '[role="toolbar"][aria-label="Files"]',
   "My games": '[role="toolbar"][aria-label="My games"]',
   "Opening repertoire": "h1",
-  Tactics: "h1",
+  Tactics: '[role="toolbar"][aria-label="Tactics"]',
   Events: ':has(> [aria-label="Live"])',
-  Engines: ":has(> h2)",
+  Engines: "h1",
 };
 
 /** Where the first row of a page stands in it, and whether the page scrolls sideways. */
@@ -228,9 +236,13 @@ describe("split tabs and the sidebar preview", function () {
       await left
         .$('[role="menuitem"][aria-label="Import from Lichess"]')
         .click();
-      await left.$("aria/From").setValue("2026-03-01");
-      await left.$("aria/To").setValue("2026-03-03");
-      await left.$("button=Import games").click();
+      // The import stands on Files, in a tab of its own.
+      const files = app.$("main:not([hidden])");
+      await files.$("aria/From").setValue("2026-03-01");
+      await files.$("aria/To").setValue("2026-03-03");
+      await files.$("button=Import games").click();
+      await expect(files.$("button=Open database")).toBeDisplayed();
+      await app.$('header [role="tab"][aria-label="My games"]').click();
       await expect(left.$("button=Lichess RookExample")).toBeDisplayed();
       await expect(
         pane(app, "Right").$("button=Lichess RookExample"),
@@ -257,7 +269,7 @@ describe("split tabs and the sidebar preview", function () {
       );
       await expectStrip(app, ["Files | My games"]);
       await expect(pane(app, "Right").$("p[role=status]")).toHaveText(
-        expect.stringContaining("No collections here yet"),
+        expect.stringContaining("No databases here yet"),
       );
       await pane(app, "Left")
         .$('button[aria-label="Manage Club.zobrist"]')
@@ -440,17 +452,13 @@ describe("split tabs and the sidebar preview", function () {
       );
       await expectStrip(app, ["Files | Files"]);
       expect(await app.$("nav").getSize("width")).toBe(width);
-      await pane(app, "Left").$('button[aria-label="Search files"]').click();
-      const filter = pane(app, "Left").$('input[aria-label="Search files"]');
-      await filter.setValue("Bundesliga");
-      await expect(
-        pane(app, "Right").$('input[aria-label="Search files"]'),
-      ).not.toExist();
+      const draft = await draftPgn(pane(app, "Left"), "1. e4 c5 *");
+      await expect(pane(app, "Right").$("aria/PGN text")).not.toExist();
       await drag(app, entry(app, "Events"), await pointInWindow(app, 0.8), () =>
         expect(app.$("div=Replace right view")).toBeDisplayed(),
       );
       await expectStrip(app, ["Files | Events"]);
-      await expect(filter).toHaveValue("Bundesliga");
+      await expect(draft).toHaveValue("1. e4 c5 *");
       await drag(
         app,
         entry(app, "Events"),
@@ -485,21 +493,25 @@ describe("split tabs and the sidebar preview", function () {
       await pick("File", path, app);
       const left = () => pane(app, "Left");
       await expect(left().$("table")).toBeDisplayed();
-      const row = left().$("aria/Open game 1");
+      const row = left().$("aria/Preview game 1");
       await expect(row).toBeDisplayed();
       await row.click();
       await expect(left().$('tr[aria-selected="true"]')).toBeDisplayed();
       await expect(app.$("main[data-game]")).not.toExist();
       await expect(row).toBeFocused();
       nativeKey("enter");
-      await expect(app.$('main[data-pane="left"] cg-board')).toBeDisplayed();
+      await expect(
+        app.$('main[data-pane="left"][data-game] cg-board'),
+      ).toBeDisplayed();
       await app.saveScreenshot(`${screenshots}/game-in-files.png`);
       await expect(pane(app, "Right").$("h1")).toHaveText("Events");
       await expect(app.$$('header [role="tab"]')).toBeElementsArrayOfSize(2);
       await left().$("aria/Back to list").click();
       await expect(left().$('tr[aria-selected="true"]')).toBeDisplayed();
       await nativeClick(app, row, "double");
-      await expect(app.$('main[data-pane="left"] cg-board')).toBeDisplayed();
+      await expect(
+        app.$('main[data-pane="left"][data-game] cg-board'),
+      ).toBeDisplayed();
       await left().$("aria/Back to list").click();
       await left().$("aria/Back").click();
       await expectStrip(app, ["Files | Events"]);
@@ -519,42 +531,45 @@ describe("split tabs and the sidebar preview", function () {
       const left = () => pane(app, "Left");
       const right = () => pane(app, "Right");
       await expect(left().$("table")).toBeDisplayed();
-      await expect(left().$("aria/Open game 1")).toBeDisplayed();
-      await right().$('button[aria-label="Search files"]').click();
-      await right().$('input[aria-label="Search files"]').setValue("clean");
+      await expect(left().$("aria/Preview game 1")).toBeDisplayed();
+      await draftPgn(right(), "1. e4 c5 *");
       await right().$('button[title$="clean.pgn"]').click();
       await expectStrip(app, ["clean.pgn | clean.pgn"]);
-      await left().$("aria/Open game 1").click();
-      await right().$("aria/Open game 2").click();
+      await left().$("aria/Preview game 1").click();
+      await right().$("aria/Preview game 2").click();
       await expectText(() => left().$('tr[aria-selected="true"]'), /Alpha/);
       await expectText(() => right().$('tr[aria-selected="true"]'), /Gamma/);
       await app.execute(
         'arguments[0].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));',
-        await left().$("aria/Open game 1").getElement(),
+        await left().$("aria/Preview game 1").getElement(),
       );
       await expect(app.$$('header [role="tab"]')).toBeElementsArrayOfSize(3);
       await expect(right()).toHaveAttribute("data-focused", "true");
       await app.$('header [aria-label^="Close "][aria-label*="Alpha"]').click();
       await expectStrip(app, ["clean.pgn | clean.pgn"]);
-      await nativeClick(app, right().$("aria/Open game 2"), "middle");
+      await nativeClick(app, right().$("aria/Preview game 2"), "middle");
       await expect(app.$$('header [role="tab"]')).toBeElementsArrayOfSize(3);
       await expect(right().$('tr[aria-selected="true"]')).toBeDisplayed();
       await boardTab(app, 1).click();
       await app.$('header [aria-label^="Close "][aria-label*="Gamma"]').click();
       await expect(right()).toHaveAttribute("data-focused", "true");
-      await nativeClick(app, left().$("aria/Open game 1"), "double");
-      await expect(app.$('main[data-pane="left"] cg-board')).toBeDisplayed();
-      await nativeClick(app, right().$("aria/Open game 2"), "double");
-      await expect(app.$('main[data-pane="right"] cg-board')).toBeDisplayed();
-      await expect(app.$$("main cg-board")).toBeElementsArrayOfSize(2);
+      await nativeClick(app, left().$("aria/Preview game 1"), "double");
+      await expect(
+        app.$('main[data-pane="left"][data-game] cg-board'),
+      ).toBeDisplayed();
+      await nativeClick(app, right().$("aria/Preview game 2"), "double");
+      await expect(
+        app.$('main[data-pane="right"][data-game] cg-board'),
+      ).toBeDisplayed();
+      await expect(app.$$("main[data-game] cg-board")).toBeElementsArrayOfSize(
+        2,
+      );
       await expect(app.$$('header [role="tab"]')).toBeElementsArrayOfSize(2);
       await app.saveScreenshot(`${screenshots}/two-games.png`);
       await right().$("aria/Back to list").click();
       await expectText(() => right().$('tr[aria-selected="true"]'), /Gamma/);
       await right().$("aria/Back").click();
-      await expect(right().$('input[aria-label="Search files"]')).toHaveValue(
-        "clean",
-      );
+      await expect(right().$("aria/PGN text")).toHaveValue("1. e4 c5 *");
       await expect(left().$("cg-board")).toBeDisplayed();
     });
   });
@@ -694,7 +709,9 @@ describe("split tabs and the sidebar preview", function () {
         "aria-valuetext",
         "Left pane 50%",
       );
-      await expect(app.$$("main cg-board")).toBeElementsArrayOfSize(2);
+      await expect(app.$$("main[data-game] cg-board")).toBeElementsArrayOfSize(
+        2,
+      );
       await expect(pane(app, "Left").$(currentMove)).not.toExist();
       await expect(pane(app, "Right").$(currentMove)).toHaveText("e4");
       await app.saveScreenshot(`${screenshots}/two-pairs.png`);
@@ -750,6 +767,9 @@ describe("split tabs and the sidebar preview", function () {
         );
       await replaceBoard();
       const confirmation = app.$('dialog[aria-labelledby="replace-message"]');
+      expect(
+        await confirmation.$$("button").map((button) => button.getText()),
+      ).toEqual(["Cancel", "Discard", "Save…"]);
       await confirmation.$("button=Cancel").click();
       await expect(pane(app, "Left").$(currentMove)).toHaveText("e4");
       await expect(pane(app, "Right").$(currentMove)).toHaveText("d4");
@@ -857,18 +877,21 @@ describe("split tabs and the sidebar preview", function () {
       ] as const) {
         await entry(app, name).click();
         await expect(heading(app)).toHaveText(name);
-        // Local engines stands first until the catalog has arrived.
         if (name === "Engines")
           await expect(
-            shown().$('section[aria-label="Public engines"]'),
+            shown().$('section[aria-label="Local engines"]'),
           ).toBeDisplayed();
         expect(await firstRow(app, shown(), name)).toEqual(atFilesToolbar);
         if (name === "Opening repertoire")
           await expect(
-            shown().$("p*=choose White repertoire or Black repertoire"),
+            shown().$("p*=choose White repertoire, Black repertoire or"),
           ).toBeDisplayed();
-        if (name === "Tactics")
-          await expect(shown().$("p=Coming soon")).toBeDisplayed();
+        if (name === "Tactics") {
+          await expect(
+            shown().$("p=Open or create a database in Files first."),
+          ).toBeDisplayed();
+          await expect(shown().$("button=Open")).toBeDisabled();
+        }
       }
 
       const openAndDismissImport = async (page: Target) => {
@@ -948,17 +971,14 @@ describe("split tabs and the sidebar preview", function () {
           );
           expect(files).toEqual(inPane);
           expect(wrapped).toBeGreaterThanOrEqual(34);
-          await left.$('button[aria-label="Search files"]').click();
-          const search = left.$('input[aria-label="Search files"]');
-          await expect(search).toBeFocused();
-          await search.setValue("club");
+          const draft = await draftPgn(left, "1. e4 c5 *");
           await app.$('header button[aria-label="Application menu"]').click();
           await app
             .$('header [role="menu"][aria-label="Application menu"]')
             .$('[role^="menuitem"][aria-label="Open…"]')
             .click();
           await expect(left.$("button=Open")).toBeFocused();
-          await expect(search).toHaveValue("club");
+          await expect(draft).toHaveValue("1. e4 c5 *");
         }
         if (name === "Events")
           for (const control of [

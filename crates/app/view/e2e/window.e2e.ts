@@ -1,4 +1,10 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -9,8 +15,10 @@ import {
   fromMiddleOfBoard,
   startPositionWithWhiteAtBottom,
 } from "./board";
+import { withDesktopApp } from "./desktop-session";
 import { nativeKey } from "./native-key";
-import { rectangleOf, tile } from "./tiles";
+import { removeFolder } from "./remove-folder";
+import { inWindow, rectangleOf, tile } from "./tiles";
 
 const screenshots = fileURLToPath(
   new URL("../../../../target/e2e", import.meta.url),
@@ -70,7 +78,7 @@ const shown = async () => ({
   headings: await browser
     .$$("main:not([hidden]) h1")
     .map((heading) => heading.getText()),
-  boards: await browser.$$("main cg-board").length,
+  boards: await browser.$$("main[data-game] cg-board").length,
   currentEntries: await currentEntries(),
   tabsAreSelected: await tabs().map(
     async (tab) => (await tab.getAttribute("aria-selected")) === "true",
@@ -105,7 +113,7 @@ const offsetFromMiddleOfBoard = (square: string, bottomSide: BottomSide) =>
 
 async function clickSquare(square: string, bottomSide: BottomSide = "white") {
   await clickAt(
-    browser.$("main cg-board"),
+    browser.$("main[data-game] cg-board"),
     await offsetFromMiddleOfBoard(square, bottomSide),
   );
 }
@@ -115,7 +123,7 @@ async function dragPiece(
   to: string,
   bottomSide: BottomSide = "white",
 ) {
-  const board = browser.$("main cg-board");
+  const board = browser.$("main[data-game] cg-board");
   await browser
     .action("pointer")
     .move({
@@ -170,7 +178,7 @@ const moveInNotation = (name: string) =>
 const game = (squares: string, bottomSide: BottomSide = "white") =>
   browser.execute(`
     ${readNotation}
-    const board = document.querySelector("main cg-board").getBoundingClientRect();
+    const board = document.querySelector("main[data-game] cg-board").getBoundingClientRect();
     const squareOf = (element) => {
       const { x, y } = element.getBoundingClientRect();
       const fromLeft = Math.round((x - board.x) / (board.width / 8));
@@ -181,7 +189,7 @@ const game = (squares: string, bottomSide: BottomSide = "white") =>
     };
     const letters = { pawn: "p", knight: "n", bishop: "b", rook: "r", queen: "q", king: "k" };
     const pieces = Object.fromEntries("${squares}".split(" ").map((square) => [square, "."]));
-    for (const piece of document.querySelectorAll("main cg-board piece")) {
+    for (const piece of document.querySelectorAll("main[data-game] cg-board piece")) {
       const letter = letters[piece.classList[1]];
       const square = squareOf(piece);
       if (square in pieces) {
@@ -189,7 +197,7 @@ const game = (squares: string, bottomSide: BottomSide = "white") =>
       }
     }
     const marked = (mark) =>
-      [...document.querySelectorAll("main cg-board square." + mark)]
+      [...document.querySelectorAll("main[data-game] cg-board square." + mark)]
         .filter((square) => square.getBoundingClientRect().width > 0)
         .map(squareOf)
         .sort()
@@ -260,11 +268,13 @@ describe("the window", () => {
       "Opening repertoire",
       "My games",
       "Tactics",
+      "Feedback",
       "Assistant",
       "User",
       "Settings",
     ]);
     expect(await entryNamesAreDisplayed()).toEqual([
+      true,
       true,
       true,
       true,
@@ -280,7 +290,7 @@ describe("the window", () => {
         const [, lower] = document.querySelectorAll("nav > div");
         return [...lower.querySelectorAll("button")].map((button) => button.textContent);
       `),
-    ).toEqual(["Assistant", "User", "Settings"]);
+    ).toEqual(["Feedback", "Assistant", "User", "Settings"]);
     expect(await currentEntries()).toEqual(["Files"]);
     expect(await tabs().length).toBe(0);
     await expect(pageTab()).toHaveAttribute("aria-selected", "true");
@@ -348,7 +358,7 @@ describe("the window", () => {
     "Opening repertoire",
     "My games",
     "Tactics",
-    "Assistant",
+    "Feedback",
     "User",
     "Settings",
     "Files",
@@ -408,17 +418,17 @@ describe("the window", () => {
     nativeKey("paste");
   }
 
-  it("previews feedback on Assistant with and without technical details and returns to it from User", async () => {
-    await entry("Assistant").click();
-    await expect(heading()).toHaveText("Assistant");
+  it("previews feedback on its own page with and without technical details and returns to it from User", async () => {
+    await entry("Feedback").click();
+    await expect(heading()).toHaveText("Feedback");
     await expect(feedback("h2")).toHaveText("Beta feedback");
     await expect(feedback("p=Coming soon")).not.toExist();
-    await expect(pageTab()).toHaveAttribute("aria-label", "Assistant");
-    await expect(pageTab()).toHaveText("Assistant");
+    await expect(pageTab()).toHaveAttribute("aria-label", "Feedback");
+    await expect(pageTab()).toHaveText("Feedback");
     await expect(pageTab()).toHaveAttribute("aria-selected", "true");
-    expect(await currentEntries()).toEqual(["Assistant"]);
-    await expect(entry("Assistant").$("svg.lucide-bot")).toBeDisplayed();
-    await expect(entry("User").$("svg.lucide-bot")).not.toExist();
+    expect(await currentEntries()).toEqual(["Feedback"]);
+    await expect(entry("Feedback").$("svg.lucide-info")).toBeDisplayed();
+    await expect(entry("User").$("svg.lucide-info")).not.toExist();
 
     await expect(feedbackMessage()).toHaveValue("");
     await expect(feedbackPreview()).toHaveValue("");
@@ -432,7 +442,7 @@ describe("the window", () => {
     await expect(feedbackPreview()).toHaveValue(
       `Example message.${versionDetails}`,
     );
-    expect(await screenshot("assistant")).toEqual({ width: 1280, height: 800 });
+    expect(await screenshot("feedback")).toEqual({ width: 1280, height: 800 });
     await feedbackDetails().click();
     await expect(feedbackDetails()).not.toBeSelected();
     await expect(feedbackPreview()).toHaveValue("Example message.");
@@ -452,18 +462,18 @@ describe("the window", () => {
     expect(await currentEntries()).toEqual(["User"]);
     await expect(copyFeedback()).not.toExist();
 
-    await entry("Assistant").click();
-    await expect(heading()).toHaveText("Assistant");
+    await entry("Feedback").click();
+    await expect(heading()).toHaveText("Feedback");
     await expect(feedbackMessage()).toHaveValue("Example message.");
-    await expect(pageTab()).toHaveAttribute("aria-label", "Assistant");
-    await expect(pageTab()).toHaveText("Assistant");
-    expect(await currentEntries()).toEqual(["Assistant"]);
+    await expect(pageTab()).toHaveAttribute("aria-label", "Feedback");
+    await expect(pageTab()).toHaveText("Feedback");
+    expect(await currentEntries()).toEqual(["Feedback"]);
     await expect(browser.$$('header [role="tab"]')).toBeElementsArrayOfSize(1);
   });
 
   it("copies the exact feedback preview and leaves it selected when the clipboard refuses", async () => {
-    await entry("Assistant").click();
-    await expect(heading()).toHaveText("Assistant");
+    await entry("Feedback").click();
+    await expect(heading()).toHaveText("Feedback");
     await feedbackMessage().setValue("First example.");
     await feedbackDetails().click();
     const report = `First example.${versionDetails}`;
@@ -525,17 +535,72 @@ describe("the window", () => {
     await expect(copyFeedback()).toBeDisabled();
   });
 
+  it("gives Feedback and User the title row that Settings has", async () => {
+    const rows = [];
+    for (const page of ["Settings", "Feedback", "User"]) {
+      await entry(page).click();
+      await expect(heading()).toHaveText(page);
+      rows.push({
+        page,
+        top:
+          (await heading().getLocation("y")) -
+          (await browser.$("main:not([hidden])").getLocation("y")),
+        height: await heading().getSize("height"),
+      });
+    }
+    expect(rows).toEqual([
+      { page: "Settings", top: 0, height: 34 },
+      { page: "Feedback", top: 0, height: 34 },
+      { page: "User", top: 0, height: 34 },
+    ]);
+  });
+
+  it("keeps User inside its page when the window is narrow beside the sidebar", async () => {
+    await entry("User").click();
+    await expect(heading()).toHaveText("User");
+    try {
+      await browser.setWindowSize(415, 720);
+      const page = () =>
+        inWindow<{ width: number; left: number; scrollsSideways: boolean }>(
+          browser,
+          `
+          const page = document.querySelector("main:not([hidden])");
+          const edge = page.getBoundingClientRect();
+          return {
+            width: page.clientWidth,
+            left: Math.min(
+              ...[...page.querySelectorAll("section, section *, h2, p")]
+                .filter((element) => element.getClientRects().length > 0)
+                .map((element) => element.getBoundingClientRect().left - edge.left),
+            ),
+            scrollsSideways: page.scrollWidth > page.clientWidth,
+          };
+        `,
+        );
+      await expectSoon(async () => (await page()).width < 214, true);
+      const { left, scrollsSideways } = await page();
+      expect({ left, scrollsSideways }).toEqual({
+        left: 4,
+        scrollsSideways: false,
+      });
+    } finally {
+      await browser.setWindowSize(1280, 800);
+      await expectSoon(
+        () => browser.execute("return [innerWidth, innerHeight]"),
+        [1280, 800],
+      );
+    }
+  });
+
   it("offers a Lichess connection while Chess.com is under construction and Zobrist sign-in is unavailable", async () => {
     await entry("User").click();
     await expectSoon(
       () => browser.$$("main:not([hidden]) h2").map((title) => title.getText()),
-      ["Local profile", "Zobrist account", "Connected accounts"],
+      ["Zobrist account", "Connected accounts", "On this device"],
     );
-    expect(
-      await browser
-        .$$("main:not([hidden]) h2 + p")
-        .map((line) => line.getText()),
-    ).toEqual(["On this device"]);
+    await expect(
+      browser.$('section[aria-labelledby="this-device"]'),
+    ).toHaveText(expect.stringContaining("Local profile"));
     const zobrist = browser.$('section[aria-labelledby="zobrist-account"]');
     await expectSoon(
       () =>
@@ -555,17 +620,16 @@ describe("the window", () => {
     await expect(accounts.$("button=Connect")).toBeEnabled();
     await expect(accounts.$("span=Chess.com")).toBeDisplayed();
     await expect(accounts.$("svg.lucide-globe")).toBeDisplayed();
-    await expect(accounts.$("span=Under construction")).toBeDisplayed();
+    await expect(accounts.$("small=Under construction")).toBeDisplayed();
     await expect(accounts.$$("form, input")).toBeElementsArrayOfSize(0);
     expect(
       await accounts.$$("button").map((button) => button.getText()),
     ).toEqual(["Connect"]);
-    await expect(accounts.$$("details")).toBeElementsArrayOfSize(0);
     expect(await screenshot("user")).toEqual({ width: 1280, height: 800 });
     await expect(heading()).toHaveText("User");
   });
 
-  it("opens and closes the connected Lichess description with the keyboard", async () => {
+  it("says what a connected Lichess account is for and reaches Disconnect with the keyboard", async () => {
     const { ZOBRIST_TEST_DATA: data } = process.env;
     if (!data) throw new Error("The window test needs its own data directory.");
     const accounts = join(
@@ -587,35 +651,22 @@ describe("the window", () => {
     );
     try {
       await entry("User").click();
-      const lichess = browser.$("main:not([hidden]) details");
-      const summary = lichess.$("summary");
-      const description = lichess.$("p");
+      const lichess = browser.$('section[aria-labelledby="chess-accounts"]');
       const disconnect = lichess.$("button=Disconnect");
-      await expect(summary).toHaveText(
+      await expect(lichess).toHaveText(
         expect.stringContaining("Connected as RookExample"),
       );
-      await expect(lichess).not.toHaveAttribute("open");
-      await expect(disconnect).not.toBeDisplayed();
+      await expect(lichess).toHaveText(
+        expect.stringContaining(
+          "Import your studies in Files. In My games, import your public games or download them as a PGN.",
+        ),
+      );
+      await expect(lichess.$("form")).not.toExist();
       await browser.execute(
         `document.querySelector('nav [aria-label="Settings"]').focus()`,
       );
       nativeKey("tab");
-      await expect(summary).toBeFocused();
-      nativeKey("enter");
-      await expect(lichess).toHaveAttribute("open");
-      await expect(description).toBeDisplayed();
-      await expect(description).toHaveText(
-        "In My games, import your public games or download them as a PGN. In Files, open My Lichess Studies to import a study.",
-      );
-      await expect(lichess.$("form")).not.toExist();
-      nativeKey("tab");
       await expect(disconnect).toBeFocused();
-      nativeKey("shift-tab");
-      await expect(summary).toBeFocused();
-      nativeKey("enter");
-      await expect(lichess).not.toHaveAttribute("open");
-      await expect(description).not.toBeDisplayed();
-      await expect(disconnect).not.toBeDisplayed();
     } finally {
       rmSync(accounts);
     }
@@ -647,6 +698,7 @@ describe("the window", () => {
       "Opening repertoire",
       "My games",
       "Tactics",
+      "Feedback",
       "Assistant",
       "User",
       "Settings",
@@ -661,22 +713,23 @@ describe("the window", () => {
       false,
       false,
       false,
+      false,
     ]);
     expect(await browser.$("nav").getSize("width")).toBe(48);
     expect(await currentEntries()).toEqual(["Settings"]);
   });
 
-  it("opens Assistant from its icon in the collapsed bar with the keyboard", async () => {
-    await expect(entry("Assistant")).toHaveAttribute("title", "Assistant");
-    expect(await entry("Assistant").getComputedLabel()).toBe("Assistant");
-    await expect(entry("Assistant").$("svg.lucide-bot")).toBeDisplayed();
+  it("opens Feedback from its icon in the collapsed bar with the keyboard", async () => {
+    await expect(entry("Feedback")).toHaveAttribute("title", "Feedback");
+    expect(await entry("Feedback").getComputedLabel()).toBe("Feedback");
+    await expect(entry("Feedback").$("svg.lucide-info")).toBeDisplayed();
     await browser.execute(
-      `document.querySelector('nav [aria-label="Assistant"]').focus()`,
+      `document.querySelector('nav [aria-label="Feedback"]').focus()`,
     );
-    await expect(entry("Assistant")).toBeFocused();
+    await expect(entry("Feedback")).toBeFocused();
     nativeKey("enter");
 
-    await expect(heading()).toHaveText("Assistant");
+    await expect(heading()).toHaveText("Feedback");
     await expect(feedbackMessage()).toBeDisplayed();
     await expect(copyFeedback()).toBeDisabled();
     await browser.execute(
@@ -690,9 +743,9 @@ describe("the window", () => {
     await expect(feedbackPreview()).toBeFocused();
     nativeKey("shift-tab");
     await expect(feedbackDetails()).toBeFocused();
-    await expect(pageTab()).toHaveAttribute("aria-label", "Assistant");
-    await expect(pageTab()).toHaveText("Assistant");
-    expect(await currentEntries()).toEqual(["Assistant"]);
+    await expect(pageTab()).toHaveAttribute("aria-label", "Feedback");
+    await expect(pageTab()).toHaveText("Feedback");
+    expect(await currentEntries()).toEqual(["Feedback"]);
   });
 
   it("shows pages after clicks on their icons in the collapsed bar", async () => {
@@ -713,6 +766,7 @@ describe("the window", () => {
     await expect(pageTab()).toHaveAttribute("aria-label", "Events");
     await expect(pageTab()).toHaveText("Events");
     expect(await entryNamesAreDisplayed()).toEqual([
+      true,
       true,
       true,
       true,
@@ -764,7 +818,7 @@ describe("the window", () => {
   });
 
   it("shows a board in the start position in a tab", async () => {
-    expect(await browser.$$("main cg-board piece").length).toBe(32);
+    expect(await browser.$$("main[data-game] cg-board piece").length).toBe(32);
     expect(await drawnBoard()).toEqual(startPositionWithWhiteAtBottom);
     expect(await drawnCoordinates()).toEqual({
       fromLeft: "abcdefgh",
@@ -778,7 +832,7 @@ describe("the window", () => {
     expect(await notation.getLocation("x")).toBe(705);
     expect(await notation.$("ol").getText()).toBe("");
 
-    expect(await rectangleOf("main cg-board")).toEqual({
+    expect(await rectangleOf("main[data-game] cg-board")).toEqual({
       x: 244.5,
       y: 228,
       width: 424,
@@ -818,14 +872,14 @@ describe("the window", () => {
 
   it("leaves a dragged piece on its square", async () => {
     await browser
-      .$("main cg-board piece.white.king")
+      .$("main[data-game] cg-board piece.white.king")
       .dragAndDrop({ x: 0, y: -2 * (424 / 8) });
 
     await expectSoon(drawnBoard, startPositionWithWhiteAtBottom);
   });
 
   it("fits the board to the size of the window", async () => {
-    const board = browser.$("main cg-board");
+    const board = browser.$("main[data-game] cg-board");
     try {
       await browser.setWindowSize(900, 600);
 
@@ -1054,7 +1108,7 @@ describe("the window", () => {
       currentMoves: ["Nf3"],
     });
     await expect(
-      browser.$$("main cg-board piece.anim"),
+      browser.$$("main[data-game] cg-board piece.anim"),
     ).toBeElementsArrayOfSize(0);
     expect(await screenshot("moves")).toEqual({ width: 1280, height: 800 });
   });
@@ -1256,26 +1310,26 @@ describe("the window", () => {
       expect(
         await browser.execute(`
           const scrolled = document.querySelector("main section[aria-label=Notation] ol").parentElement;
-          const row = document.querySelector("main section[aria-label=Notation] > div");
+          const bar = document.querySelector("main:not([hidden]) output").parentElement;
           scrolled.scrollTop = scrolled.scrollHeight;
           return {
             heightOfThePage: document.documentElement.scrollHeight,
             notationScrolledDown: scrolled.scrollTop > 0,
-            topOfTheRowOfButtons: row.getBoundingClientRect().y,
-            heightOfTheRowOfButtons: row.getBoundingClientRect().height,
+            topOfTheBar: bar.getBoundingClientRect().y,
+            topOfTheNotationBelowTheBar: document.querySelector("main section[aria-label=Notation]").getBoundingClientRect().y - bar.getBoundingClientRect().bottom,
           };
         `),
       ).toEqual({
         heightOfThePage: 40 + 268,
         notationScrolledDown: true,
-        topOfTheRowOfButtons: 40 + 40 + 6,
-        heightOfTheRowOfButtons: 28,
+        topOfTheBar: 40,
+        topOfTheNotationBelowTheBar: 6,
       });
     } finally {
       await browser.setWindowSize(1280, 800);
     }
 
-    await expect(browser.$("main cg-board")).toHaveSize({
+    await expect(browser.$("main[data-game] cg-board")).toHaveSize({
       width: 424,
       height: 424,
     });
@@ -1376,7 +1430,7 @@ describe("the window", () => {
       "1. e4 e5 (1... c5 2. Nc3 (2. [Nf3])) 2. Nf3",
     );
     await expect(
-      browser.$$("main cg-board piece.anim"),
+      browser.$$("main[data-game] cg-board piece.anim"),
     ).toBeElementsArrayOfSize(0);
     expect(await screenshot("variations")).toEqual({
       width: 1280,
@@ -1528,3 +1582,41 @@ describe("the window", () => {
     );
   });
 });
+
+it("starts with a collapsed sidebar until the player chooses an open one in Settings", async () => {
+  mkdirSync(screenshots, { recursive: true });
+  const data = mkdtempSync(join(screenshots, "sidebar-"));
+  const bar = (app: WebdriverIO.Browser, name: string) =>
+    app.$("header").$(`aria/${name} the icon bar`);
+  const openAtStart = (app: WebdriverIO.Browser) =>
+    app.$('main:not([hidden]) section[aria-label="Sidebar"] input');
+  const showChoice = async (app: WebdriverIO.Browser) => {
+    await app.$("nav").$("aria/Settings").click();
+    await app.$("main:not([hidden])").$("button=Sidebar").click();
+  };
+  try {
+    await withDesktopApp(data, async (app) => {
+      await expect(bar(app, "Open")).toBeDisplayed();
+      expect(await app.$("nav").getSize("width")).toBe(48);
+      await bar(app, "Open").click();
+      expect(await app.$("nav").getSize("width")).toBe(208);
+    });
+    await withDesktopApp(data, async (app) => {
+      expect(await app.$("nav").getSize("width")).toBe(48);
+      await showChoice(app);
+      await expect(openAtStart(app)).not.toBeSelected();
+      await openAtStart(app).click();
+      await expect(openAtStart(app)).toBeSelected();
+      expect(await app.$("nav").getSize("width")).toBe(48);
+      await app.saveScreenshot(join(screenshots, "sidebar-setting.png"));
+    });
+    await withDesktopApp(data, async (app) => {
+      await expect(bar(app, "Collapse")).toBeDisplayed();
+      expect(await app.$("nav").getSize("width")).toBe(208);
+      await showChoice(app);
+      await expect(openAtStart(app)).toBeSelected();
+    });
+  } finally {
+    removeFolder(data);
+  }
+}).timeout(60_000);

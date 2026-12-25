@@ -1,8 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
-import type { PageApp } from "../../component";
-import type { CollectionEntry } from "../../generated/CollectionEntry";
+import { Answered, type PageApp } from "../../component";
 import type { GamePicture } from "../../generated/GamePicture";
 import type { Response } from "../../generated/Response";
 import { ask } from "../../ipc";
@@ -228,37 +227,7 @@ test("the unified picker and a listed PGN open independent documents, refreshed 
   expect(renderPage()).toContain("First.pgn");
   expect(renderPage()).toContain("Next.pgn");
   expect(renderPage()).not.toContain("PGN games");
-  expect(renderPage()).not.toContain("Search collection");
-  const filtered = renderToStaticMarkup(
-    createElement(files.page.view, { app, fileFilter: "next" }),
-  );
-  expect(filtered).toContain("Next.pgn");
-  expect(filtered).not.toContain("First.pgn");
-  expect(filtered).not.toContain(">/games/Next.pgn<");
-  const onlyFolders = renderToStaticMarkup(
-    createElement(files.page.view, {
-      app,
-      fileKind: "Folders",
-      renderFiles: ({ count, content }) => {
-        expect(count).toBe(0);
-        return content;
-      },
-    }),
-  );
-  expect(onlyFolders).not.toContain("Next.pgn");
-  const pgn = renderToStaticMarkup(
-    createElement(files.page.view, {
-      app,
-      fileKind: "PGN files",
-      fileFilter: "next",
-      renderFiles: ({ count, content }) => {
-        expect(count).toBe(1);
-        return content;
-      },
-    }),
-  );
-  expect(pgn).toContain("Next.pgn");
-  expect(pgn).not.toContain("First.pgn");
+  expect(renderPage()).not.toContain("Search files");
   expect(renderPage(first.path)).toContain("Club 10");
   expect(renderPage(next.path)).toContain("This PGN is empty");
   vi.mocked(ask).mockResolvedValueOnce({
@@ -301,7 +270,18 @@ test("searches for games and files ignore accents", () => {
     name: "Mu\u0308ller.pgn",
   } as const;
   for (const search of ["muller", "MÜLLER"])
-    expect(collectionEntries([file], new Map(), search, "")).toEqual([file]);
+    expect(collectionEntries([file], search, "")).toEqual([file]);
+});
+
+test("a search for games ignores commas and the order of names", () => {
+  const row = games[0];
+  if (!row) throw new Error("no game");
+  const game = { ...row, white: "Yılmaz, Işıl", event: "Club Open" };
+  for (const search of ["isil yilmaz", "Işıl, Yılmaz", "isil,yilmaz", ", isil"])
+    expect(gamesInView([game], { ...firstView, search })).toEqual([game]);
+  expect(gamesInView([game], { ...firstView, search: "isil, tom" })).toEqual(
+    [],
+  );
 });
 
 test("a late list read cannot replace a newer PGN or take focus from another file", async () => {
@@ -531,6 +511,55 @@ test("a save reported at a canonical path refreshes the PGN opened through its a
   expect(app.openDocument).toHaveBeenCalledOnce();
 });
 
+test("a save into a new file appears in the folder that is open", async () => {
+  const folder = { kind: "Folder", name: "Cups", path: "/Cups" } as const;
+  const saved = {
+    kind: "File",
+    name: "New.pgn",
+    path: "/Cups/New.pgn",
+  } as const;
+  vi.mocked(ask).mockResolvedValueOnce({ type: "ReadPgnFolder", entries: [] });
+  await openListed(folder, app);
+  expect(renderPage(folder.path)).toContain("No PGN files or folders here.");
+  vi.mocked(ask).mockImplementation(async (request) => {
+    if (request.type === "ReadPgnFolder")
+      return { type: "ReadPgnFolder", entries: [saved] };
+    throw new Error("Not asked here");
+  });
+  await files.hears.gamesWritten({ path: saved.path });
+  expect(renderPage(folder.path)).toContain("New.pgn");
+});
+
+test("a save elsewhere leaves the list of a folder that cannot be read again", async () => {
+  const folder = { kind: "Folder", name: "Drive", path: "/Drive" } as const;
+  const kept = {
+    kind: "File",
+    name: "Kept.pgn",
+    path: "/Drive/Kept.pgn",
+  } as const;
+  vi.mocked(ask).mockResolvedValueOnce({
+    type: "ReadPgnFolder",
+    entries: [kept],
+  });
+  await openListed(folder, app);
+  vi.mocked(ask).mockRejectedValue(new Error("The drive is gone"));
+  await files.hears.gamesWritten({ path: "/elsewhere/New.pgn" });
+  expect(renderPage(folder.path)).toContain("Kept.pgn");
+});
+
+test("where files are not on the disk a search looks at the names alone", () => {
+  const entry = (id: string, name: string) =>
+    ({ kind: "File", name, path: `/${id.repeat(16)}/x.pgn` }) as const;
+  const sicilian = entry("be", "Sicilian");
+  const london = entry("77", "London 1/2");
+  const found = (search: string) =>
+    collectionEntries([sicilian, london], search, "", false);
+  expect(found("be")).toEqual([]);
+  expect(found("pgn")).toEqual([]);
+  expect(found("1/2")).toEqual([london]);
+  expect(found("SICIL")).toEqual([sicilian]);
+});
+
 test("a natural sort leaves equal rows in file order and the original list untouched", () => {
   expect(
     gamesInView(games, { ...firstView, sort: "event" }).map(
@@ -553,33 +582,64 @@ test("a natural sort leaves equal rows in file order and the original list untou
   expect(games.map((row) => row.number)).toEqual([1, 2, 3]);
 });
 
-test("search keeps the ancestors of a match in an expanded folder, excluding siblings", () => {
+test("files and folders keep their order until the player sorts them by name", () => {
   const root = { kind: "Folder", path: "/league", name: "league" } as const;
-  const child = { kind: "Folder", path: "/league/club", name: "club" } as const;
-  const final = {
-    kind: "File",
-    path: "/league/club/final.pgn",
-    name: "final.pgn",
-  } as const;
   const other = {
     kind: "File",
     path: "/other.pgn",
     name: "other.pgn",
   } as const;
-  const expanded = new Map<string, CollectionEntry[]>([
-    [root.path, [child]],
-    [child.path, [final]],
-  ]);
-  expect(collectionEntries([other, root], expanded, "FINAL", "")).toEqual([
-    root,
-  ]);
-  expect(collectionEntries([other, root], new Map(), "final", "")).toEqual([]);
-  expect(collectionEntries([other, root], expanded, "", "")).toEqual([
-    other,
-    root,
-  ]);
-  expect(collectionEntries([other, root], expanded, "", "ascending")).toEqual([
+  expect(collectionEntries([other, root], "", "")).toEqual([other, root]);
+  expect(collectionEntries([other, root], "", "ascending")).toEqual([
     root,
     other,
   ]);
+});
+
+test("a file and a folder show no control that nothing can answer", async () => {
+  const folder = { kind: "Folder", name: "Saved", path: "/Saved" } as const;
+  const file = { kind: "File", name: "Cup", path: "/Saved/Cup.pgn" } as const;
+  vi.mocked(ask)
+    .mockResolvedValueOnce({ type: "ReadPgnFolder", entries: [file] })
+    .mockResolvedValueOnce({
+      type: "OpenListedPgnFile",
+      answer: {
+        type: "File",
+        path: file.path,
+        rows: games.slice(0, 1),
+        problems: 0,
+        version: "1",
+      },
+    });
+  await openListed(folder, app);
+  await openListed(file, app);
+  const labels = (documentPath: string, answered: boolean) => {
+    const page = renderToStaticMarkup(
+      createElement(
+        Answered,
+        { value: () => answered },
+        createElement(files.page.view, { app, documentPath }),
+      ),
+    );
+    return [
+      "New PGN…",
+      "Convert to database…",
+      "Delete game 1",
+      "Refresh",
+      documentPath,
+    ].filter((label) => page.includes(label));
+  };
+  expect(labels(folder.path, true)).toEqual([
+    "New PGN…",
+    "Refresh",
+    folder.path,
+  ]);
+  expect(labels(folder.path, false)).toEqual(["Refresh"]);
+  expect(labels(file.path, true)).toEqual([
+    "Convert to database…",
+    "Delete game 1",
+    "Refresh",
+    file.path,
+  ]);
+  expect(labels(file.path, false)).toEqual(["Refresh"]);
 });

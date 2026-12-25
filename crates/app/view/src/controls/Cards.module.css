@@ -1,0 +1,115 @@
+/* A page of cards, each under its title. */
+.content {
+  display: grid;
+  gap: var(--user-section-gap);
+  max-width: calc(var(--user-page-width) + 2 * var(--page-content-inset));
+  padding: var(--page-content-gap) var(--page-content-inset);
+}
+
+.title {
+  margin: 0 0 var(--user-row-gap);
+  font-size: var(--collection-heading-size);
+  font-weight: var(--top-bar-name-weight);
+}
+
+/* The quiet surface of the cards on Engines. */
+.card {
+  border: 1px solid var(--list-line-color);
+  border-radius: 8px;
+  background: color-mix(
+    in srgb,
+    var(--text-color) 2.5%,
+    var(--background-color)
+  );
+}
+
+.entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--user-row-gap);
+  padding: var(--user-detail-gap);
+}
+
+.entry + .entry {
+  border-top: 1px solid var(--list-line-color);
+}
+
+.piece {
+  display: grid;
+  align-self: start;
+  place-items: center;
+  width: var(--user-piece-size);
+  height: var(--user-piece-size);
+  border: 1px solid var(--list-line-color);
+  border-radius: var(--user-icon-radius);
+  background: var(--background-color);
+}
+
+.piece svg {
+  flex: none;
+  width: var(--user-glyph-size);
+  height: var(--user-glyph-size);
+  stroke-width: var(--entry-icon-stroke);
+}
+
+.words {
+  display: grid;
+  align-self: start;
+  gap: var(--user-caption-gap);
+  overflow-wrap: anywhere;
+}
+
+.words p {
+  margin: 0;
+}
+
+.name {
+  font-weight: var(--top-bar-name-weight);
+}
+
+.description {
+  color: var(--version-line-color);
+  max-width: 60ch;
+  line-height: 1.5;
+}
+
+.words .refusal {
+  color: var(--refusal-color);
+}
+
+.action {
+  border: 1px solid var(--button-line-color);
+  border-radius: var(--button-corner-radius);
+  background: var(--button-background-color);
+  color: var(--button-color);
+  font: inherit;
+  min-width: 8em;
+  height: var(--button-height);
+  padding: var(--button-padding);
+}
+
+.action:disabled {
+  color: var(--dim-icon-button-color);
+}
+
+/* What the player can do moves below the words. */
+@container page (width < 520px) {
+  .entry {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .words ~ * {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+/* Below the width of a sign-in button and its insets, the icons give up their column. */
+@container page (width < 300px) {
+  .entry {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--files-toolbar-gap);
+  }
+  .words ~ * {
+    grid-column: 1;
+  }
+}

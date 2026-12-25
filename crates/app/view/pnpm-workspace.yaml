@@ -1,6 +1,10 @@
 engineStrict: true
 overrides:
+  basic-ftp: "^6.2.4"
   cross-spawn: "^7.1.1"
+  # Raising only minimatch under glob 10 makes glob find no files, without an error.
+  glob@10: "^14.0.6"
+  serialize-javascript: "^7.1.3"
 allowBuilds:
   edgedriver: false
   esbuild: false

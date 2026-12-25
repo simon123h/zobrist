@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import { guide } from "./guide";
 
 const fontLicense = fileURLToPath(
   import.meta.resolve("@fontsource-variable/inter/LICENSE"),
@@ -8,6 +9,7 @@ const fontLicense = fileURLToPath(
 
 export default defineConfig({
   plugins: [
+    guide(),
     {
       name: "font-license",
       // The license of the font requires that its text goes with the font files.

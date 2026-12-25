@@ -110,20 +110,16 @@ pub fn lookup_cloud(
             }
         }
         CloudProvider::ChessDb => {
-            match request(Endpoint::ChessDb(fen), "text/plain", timeout, read_response) {
-                Ok(bytes) => {
-                    let answer = CloudEvaluation::from_chessdb(&bytes, fen);
-                    // ChessDB reports its limit in the body of a successful response.
-                    if answer == Err(FetchError::RateLimited)
-                        && let Ok(mut cooldown) = CHESSDB_COOLDOWN.lock()
-                    {
-                        *cooldown = Some((Instant::now(), MIN_COOLDOWN));
+            match ask_chessdb("querypv", fen, timeout, CloudEvaluation::from_chessdb) {
+                Ok(Some(mut evaluation)) => {
+                    // Without an answer to this one, the best line still stands.
+                    let others = Some(Duration::from_secs(5));
+                    if let Ok(moves) = ask_chessdb("queryall", fen, others, chessdb_moves) {
+                        evaluation.add_moves(moves);
                     }
-                    answer
+                    Ok(Some(evaluation))
                 }
-                // ChessDB names an unknown position in the body, never with a missing page.
-                Err(FetchError::NotFound) => Err(FetchError::Unavailable),
-                Err(error) => Err(error),
+                answer => answer,
             }
         }
     };
@@ -147,7 +143,114 @@ pub fn lookup_cloud(
     Ok(evaluation)
 }
 
+fn ask_chessdb<T>(
+    action: &str,
+    fen: &str,
+    timeout: Option<Duration>,
+    read: impl FnOnce(&[u8], &str) -> Result<T, FetchError>,
+) -> Result<T, FetchError> {
+    let endpoint = Endpoint::ChessDb(action, fen);
+    let bytes = request(endpoint, "text/plain", timeout, read_response).map_err(|error| {
+        // ChessDB names an unknown position in the body, never with a missing page.
+        if error == FetchError::NotFound {
+            FetchError::Unavailable
+        } else {
+            error
+        }
+    })?;
+    let answer = read(&bytes, fen);
+    // ChessDB reports its limit in the body of a successful response.
+    if matches!(answer, Err(FetchError::RateLimited))
+        && let Ok(mut cooldown) = CHESSDB_COOLDOWN.lock()
+    {
+        *cooldown = Some((Instant::now(), MIN_COOLDOWN));
+    }
+    answer
+}
+
+/// The words of a `ChessDB` reply, unless they report the request limit.
+fn chessdb_reply(bytes: &[u8]) -> Result<&str, FetchError> {
+    let reply = std::str::from_utf8(bytes)
+        .map_err(|_| FetchError::Unavailable)?
+        .trim_matches(|character: char| character.is_ascii_whitespace() || character == '\0');
+    if reply == "rate limit exceeded" {
+        return Err(FetchError::RateLimited);
+    }
+    Ok(reply)
+}
+
+/// The number of pieces, and 1 or -1 for the side to move.
+fn pieces_and_side(fen: &str) -> Option<(usize, i32)> {
+    let mut fields = fen.split(' ');
+    let board = fields.next()?;
+    let side = match fields.next()? {
+        "w" => 1,
+        "b" => -1,
+        _ => return None,
+    };
+    let pieces = board.bytes().filter(u8::is_ascii_alphabetic).count();
+    Some((pieces, side))
+}
+
+/// `won` is the result when the score favours the side to move.
+fn tablebase_result(won: TablebaseOutcome, score: i32, white: i32) -> CloudScore {
+    CloudScore::Tablebase(if score.signum() * white > 0 {
+        won
+    } else {
+        won.opposite()
+    })
+}
+
+/// A `ChessDB` score of the side to move, turned to White's side.
+fn searched_score(score: i32, white: i32) -> Option<CloudScore> {
+    Some(match score.unsigned_abs() {
+        // A mate in n plies scores 30000 - n.
+        distance @ 25_001..30_000 => {
+            let moves = i32::try_from((30_000 - distance).div_ceil(2)).ok()?;
+            CloudScore::Mate(NonZeroI32::new(moves * score.signum() * white)?)
+        }
+        // A tablebase result at the end of the stored line stays below its base.
+        20_001..=25_000 => tablebase_result(TablebaseOutcome::Win, score, white),
+        10_001..=20_000 => tablebase_result(TablebaseOutcome::WinOrDraw, score, white),
+        0..=10_000 => CloudScore::Centipawns(score * white),
+        _ => return None,
+    })
+}
+
+/// Read the known moves of a `ChessDB` `queryall` reply, the best one first. The reply has no
+/// continuation for them.
+fn chessdb_moves(bytes: &[u8], fen: &str) -> Result<Vec<(CloudScore, String)>, FetchError> {
+    let (pieces, white) = pieces_and_side(fen).ok_or(FetchError::Unavailable)?;
+    let known = |record: &str| {
+        let field = |name| {
+            record
+                .split(',')
+                .find_map(|field| field.strip_prefix(name)?.strip_prefix(':'))
+        };
+        let score = field("score")?.parse::<i32>().ok()?;
+        let mut score = searched_score(score, white)?;
+        // The tablebase answers with a result only.
+        if pieces <= 7 && !matches!(score, CloudScore::Tablebase(_)) {
+            if score != CloudScore::Centipawns(0) {
+                return None;
+            }
+            score = CloudScore::Tablebase(TablebaseOutcome::Draw);
+        }
+        Some((score, field("move")?.to_owned()))
+    };
+    Ok(chessdb_reply(bytes)?.split('|').filter_map(known).collect())
+}
+
 impl CloudEvaluation {
+    /// Puts moves without a continuation below the stored line, up to five lines in all.
+    fn add_moves(&mut self, moves: Vec<(CloudScore, String)>) {
+        for (score, text) in moves {
+            if self.lines.len() < 5 && !self.lines.iter().any(|(_, line)| line[0] == text) {
+                self.lines.push((score, vec![text]));
+            }
+        }
+    }
+
     /// Depth in plies. An answer read straight from a tablebase has no search depth.
     #[must_use]
     pub fn depth(&self) -> Option<u32> {
@@ -206,37 +309,17 @@ impl CloudEvaluation {
     /// Returns [`FetchError::RateLimited`] when the reply reports the request limit, and
     /// [`FetchError::Unavailable`] when it is not an answer for this position.
     pub fn from_chessdb(bytes: &[u8], fen: &str) -> Result<Option<Self>, FetchError> {
-        let reply = std::str::from_utf8(bytes)
-            .map_err(|_| FetchError::Unavailable)?
-            .trim_matches(|character: char| character.is_ascii_whitespace() || character == '\0');
-        match reply {
-            // A finished game has no continuation to store.
-            "unknown" | "checkmate" | "stalemate" => return Ok(None),
-            "rate limit exceeded" => return Err(FetchError::RateLimited),
-            _ => {}
+        let reply = chessdb_reply(bytes)?;
+        // A finished game has no continuation to store.
+        if matches!(reply, "unknown" | "checkmate" | "stalemate") {
+            return Ok(None);
         }
-        let mut fields = fen.split(' ');
-        let pieces = fields.next().map_or(0, |board| {
-            board.bytes().filter(u8::is_ascii_alphabetic).count()
-        });
-        let white = match fields.next() {
-            Some("w") => 1,
-            Some("b") => -1,
-            _ => return Err(FetchError::Unavailable),
-        };
+        let (pieces, white) = pieces_and_side(fen).ok_or(FetchError::Unavailable)?;
         let line = || {
             let (score, rest) = reply.strip_prefix("score:")?.split_once(",depth:")?;
             let (depth, moves) = rest.split_once(",pv:")?;
             let score = score.parse::<i32>().ok()?;
             let depth = depth.parse::<i32>().ok()?;
-            // `won` is the result when the score favours the side to move.
-            let result = |won: TablebaseOutcome| {
-                CloudScore::Tablebase(if score.signum() * white > 0 {
-                    won
-                } else {
-                    won.opposite()
-                })
-            };
             let (score, depth) = if pieces <= 7 {
                 // ChessDB answers these positions from its tablebase without a search. The depth
                 // field then holds the signed DTZ after the best move, and the score is that DTZ
@@ -248,22 +331,10 @@ impl CloudEvaluation {
                     (20_000, 1, -1 | 0) | (-20_000, -1, 0 | 1) => TablebaseOutcome::WinOrDraw,
                     _ => return None,
                 };
-                (result(won), None)
+                (tablebase_result(won, score, white), None)
             } else {
-                let stored = match score.unsigned_abs() {
-                    // A mate in n plies scores 30000 - n.
-                    distance @ 25_001..30_000 => {
-                        let moves = i32::try_from((30_000 - distance).div_ceil(2)).ok()?;
-                        CloudScore::Mate(NonZeroI32::new(moves * score.signum() * white)?)
-                    }
-                    // A tablebase result at the end of the stored line stays below its base.
-                    20_001..=25_000 => result(TablebaseOutcome::Win),
-                    10_001..=20_000 => result(TablebaseOutcome::WinOrDraw),
-                    0..=10_000 => CloudScore::Centipawns(score * white),
-                    _ => return None,
-                };
                 let depth = u32::try_from(depth).ok().filter(|&plies| plies > 0)?;
-                (stored, Some(depth))
+                (searched_score(score, white)?, Some(depth))
             };
             let moves: Vec<_> = moves.split('|').take(257).map(str::to_owned).collect();
             (moves.len() <= 256 && moves.iter().all(|text| !text.is_empty())).then(|| Self {
@@ -478,6 +549,74 @@ mod tests {
                 "{invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_known_moves_follow_the_stored_line_and_none_comes_twice() {
+        let mut evaluation = chessdb("score:-1,depth:36,pv:b8c6|g1f3", BLACK_TO_MOVE)
+            .unwrap()
+            .unwrap();
+        let reply =
+            b"move:b8c6,score:-1,rank:2,note:! (30-13),winrate:1.73,drawrate:96.40,lossrate:1.87|\
+move:e7e5,score:-3,rank:2,note:! (31-01),winrate:1.6,drawrate:96.4,lossrate:2.0|\
+move:a7a6,score:??,rank:0,note:? (??-??)|\
+move:g7g5,score:-29998,rank:0,note:?|\
+move:c7c5,score:-24990,rank:0,note:?|\
+move:e7e6,score:-19990,rank:0,note:?|\
+move:c7c6,score:-9,rank:0,note:?\0";
+        evaluation.add_moves(chessdb_moves(reply, BLACK_TO_MOVE).unwrap());
+        assert_eq!(evaluation.depth(), Some(36));
+        assert_eq!(
+            evaluation.into_lines(),
+            [
+                (
+                    CloudScore::Centipawns(1),
+                    vec!["b8c6".to_owned(), "g1f3".into()]
+                ),
+                (CloudScore::Centipawns(3), vec!["e7e5".into()]),
+                (
+                    CloudScore::Mate(NonZeroI32::new(1).unwrap()),
+                    vec!["g7g5".into()]
+                ),
+                (
+                    CloudScore::Tablebase(TablebaseOutcome::Win),
+                    vec!["c7c5".into()]
+                ),
+                (
+                    CloudScore::Tablebase(TablebaseOutcome::WinOrDraw),
+                    vec!["e7e6".into()]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_known_moves_of_an_endgame_report_results() {
+        assert_eq!(
+            chessdb_moves(
+                b"move:e2e1,score:24996,rank:2,note:! (W-0000)|move:c1e1,score:0,rank:0,note:? (D-0000)|move:c1c2,score:-19990,rank:0,note:?|move:c1d1,score:12,rank:0,note:?",
+                SEVEN_PIECES_WHITE
+            ),
+            Ok(vec![
+                (
+                    CloudScore::Tablebase(TablebaseOutcome::Win),
+                    "e2e1".to_owned()
+                ),
+                (
+                    CloudScore::Tablebase(TablebaseOutcome::Draw),
+                    "c1e1".into()
+                ),
+                (
+                    CloudScore::Tablebase(TablebaseOutcome::LossOrDraw),
+                    "c1c2".into()
+                ),
+            ])
+        );
+        assert_eq!(chessdb_moves(b"unknown", WHITE_TO_MOVE), Ok(vec![]));
+        assert_eq!(
+            chessdb_moves(b"rate limit exceeded", WHITE_TO_MOVE),
+            Err(FetchError::RateLimited)
+        );
     }
 
     #[test]

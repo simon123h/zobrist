@@ -2,12 +2,14 @@ import {
   BookOpen,
   Bot,
   Folder,
+  Info,
   type LucideIcon,
   Puzzle,
   Settings,
   UserRoundCheck,
 } from "lucide-react";
-import type { PointerEvent } from "react";
+import { type PointerEvent, use } from "react";
+import { Answered, Site } from "../component";
 import { components, type PageName } from "../components/list";
 import styles from "./IconBar.module.css";
 import { useTabDrag } from "./tabDrag";
@@ -21,13 +23,14 @@ function label(page: PageName) {
 const home = { page: "Home", icon: Folder } as const;
 const pages: readonly { page: PageName; icon: LucideIcon }[] = [
   home,
-  { page: "Assistant", icon: Bot },
+  { page: "Feedback", icon: Info },
   ...components.flatMap((entry) =>
     "page" in entry &&
     entry.name !== "Databases" &&
     entry.name !== "Files" &&
-    // My games keeps its place among the pages below.
-    entry.name !== "My games"
+    // These keep their places among the pages below.
+    entry.name !== "My games" &&
+    entry.name !== "Tactics"
       ? [{ page: entry.name, icon: entry.page.icon }]
       : [],
   ),
@@ -45,16 +48,30 @@ export function pageEntry(shown: PageName) {
 
 /** The pages whose entries stand at the bottom of the icon bar. */
 const lowerGroup: ReadonlySet<PageName> = new Set([
-  "Assistant",
+  "Feedback",
   "User",
   "Settings",
 ]);
 
+/** Whether the page can show something. Every page of the desktop app can. */
+function hasPage(
+  page: PageName,
+  answered: (type: "TrainRepertoire") => boolean,
+) {
+  if (page === "Opening repertoire") return answered("TrainRepertoire");
+  return (
+    (page !== "My games" && page !== "Tactics") ||
+    components.some((component) => component.name === page)
+  );
+}
+
 type Props = {
   open: boolean;
-  /** Marks Assistant while the window records feedback steps. */
+  /** Marks Feedback while the window records feedback steps. */
   recording?: boolean;
   currentPage: PageName | undefined;
+  assistantOpen: boolean;
+  onAssistant: () => void;
   onChoose: (page: PageName) => void;
   /** Ctrl+click asks for a tab of its own that stays. */
   onOpen: (page: PageName) => void;
@@ -67,18 +84,42 @@ export function IconBar({
   open,
   recording,
   currentPage,
+  assistantOpen,
+  onAssistant,
   onChoose,
   onOpen,
   onDrag,
   onDrop,
   onCancelDrag,
 }: Props) {
+  const answered = use(Answered);
+  const site = use(Site);
   const drag = useTabDrag(onDrag, onDrop, onCancelDrag);
+  const assistant = (
+    <button
+      type="button"
+      key="Assistant"
+      className={entry}
+      aria-label="Assistant"
+      title={open ? undefined : "Assistant"}
+      aria-haspopup="dialog"
+      aria-expanded={assistantOpen}
+      onClick={onAssistant}
+    >
+      <Bot />
+      <span className={name}>Assistant</span>
+    </button>
+  );
   const entries = (lower: boolean) => (
     <div className={group}>
       {pages
-        .filter(({ page }) => lowerGroup.has(page) === lower)
-        .map(({ page, icon: Icon }) => (
+        .filter(
+          ({ page }) =>
+            lowerGroup.has(page) === lower &&
+            hasPage(page, answered) &&
+            site?.pages[page] !== null,
+        )
+        .flatMap(({ page, icon: Icon }) => [
           <button
             key={page}
             type="button"
@@ -94,7 +135,7 @@ export function IconBar({
                 : undefined
             }
             aria-description={
-              recording && page === "Assistant" ? "Recording steps" : undefined
+              recording && page === "Feedback" ? "Recording steps" : undefined
             }
             {...drag(page)}
             onClick={(event) =>
@@ -103,8 +144,10 @@ export function IconBar({
           >
             <Icon />
             <span className={name}>{label(page)}</span>
-          </button>
-        ))}
+          </button>,
+          // The Assistant is a window over the page, not a page.
+          ...(page === "Feedback" && answered("Assistant") ? [assistant] : []),
+        ])}
     </div>
   );
   return (

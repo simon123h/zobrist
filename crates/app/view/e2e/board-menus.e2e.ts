@@ -80,7 +80,7 @@ describe("the board menus", () => {
     it(description, () =>
       inApp(async (app) => {
         await app.$("header").$("aria/New board").click();
-        await expect(app.$("main cg-board")).toBeDisplayed();
+        await expect(app.$("main[data-game] cg-board")).toBeDisplayed();
         await check(app);
       }),
     );
@@ -129,7 +129,9 @@ describe("the board menus", () => {
       const current = 'section[aria-label="Notation"] ol [aria-current]';
       await expect(left.$(current)).toHaveText("e4");
       await expect(right.$(current)).toHaveText("d4");
-      await expect(app.$$("main cg-board")).toBeElementsArrayOfSize(2);
+      await expect(app.$$("main[data-game] cg-board")).toBeElementsArrayOfSize(
+        2,
+      );
       await expect(app.$('main section[aria-label="Database"]')).not.toExist();
       await expect(app.$('main section[aria-label="Engine"]')).not.toExist();
 
@@ -154,13 +156,17 @@ describe("the board menus", () => {
       await expect(right).toHaveAttribute("data-focused", "true");
       await left.$("button=Layout").click();
       await left.$('[role="menu"]').$("aria/Single view").click();
-      await expect(app.$$("main cg-board")).toBeElementsArrayOfSize(1);
+      await expect(app.$$("main[data-game] cg-board")).toBeElementsArrayOfSize(
+        1,
+      );
       await expect(app.$(current)).toHaveText("e4");
       await pairBoards(app);
       await expect(left).toHaveAttribute("data-focused", "true");
       await right.$("button=Layout").click();
       await right.$('[role="menu"]').$("aria/Single view").click();
-      await expect(app.$$("main cg-board")).toBeElementsArrayOfSize(1);
+      await expect(app.$$("main[data-game] cg-board")).toBeElementsArrayOfSize(
+        1,
+      );
       await expect(app.$(current)).toHaveText("d4");
       await app
         .$('header [role=tab][data-board-tab][aria-selected="false"]')
@@ -308,20 +314,20 @@ describe("the board menus", () => {
       );
       const pane = tile("Database", app);
       await expect(pane.$('section[aria-label="Databases"]')).toBeDisplayed();
-      const source = pane.$('select[aria-label="Reference database"]');
-      await expect(source).toBeDisplayed();
-      await expect(source).toHaveValue("");
+      const heading = pane.$('section[aria-label="Databases"] > div');
+      await expect(heading).toHaveText("Database");
+      await expect(pane.$("select")).not.toExist();
       const grip = pane.$("aria/Move Database");
       const maximize = pane.$("aria/Maximize Database");
       const close = pane.$("aria/Close Database");
       await app.$("header").$("aria/New board").moveTo();
-      const bounds = await source.getSize();
-      expect(bounds.width).toBe(517);
+      const bounds = await heading.getSize();
+      expect(bounds.width).toBe(569);
       const expectControls = async (
         opacity: 0 | 1,
         events: "none" | "auto",
       ) => {
-        for (const control of [grip, maximize, close])
+        for (const control of [maximize, close])
           await app.waitUntil(
             async () =>
               Number((await control.getCSSProperty("opacity")).value) ===
@@ -334,23 +340,20 @@ describe("the board menus", () => {
         `const rect = arguments[0].getBoundingClientRect();
          return [screenX + Math.floor(rect.x + rect.width / 2),
            screenY + Math.floor(rect.y + rect.height / 2)].join(" ");`,
-        await pane.getElement(),
+        await grip.getElement(),
       );
       nativePointer("move", ...String(center).split(" "));
       await expectControls(1, "auto");
-      expect(await source.getSize()).toEqual(bounds);
+      expect(await heading.getSize()).toEqual(bounds);
       await app.$("header").$("aria/New board").moveTo();
       await app.execute("arguments[0].focus()", await grip.getElement());
       nativeKey("tab");
       await expect(maximize).toBeFocused();
       await expectControls(1, "auto");
-      expect(await source.getSize()).toEqual(bounds);
-      await expect(source.$("option=Choose database")).toExist();
-      await expect(source.$("option=Lichess Masters")).toExist();
-      await expect(source.$("option=Lichess Online")).toExist();
+      expect(await heading.getSize()).toEqual(bounds);
       await expect(pane.$("p")).toBeDisplayed();
       await expect(pane.$("p")).toHaveText(
-        "Add a collection or import a PGN in Files.",
+        "Add a database or import a PGN in Files.",
       );
     },
   );
@@ -413,6 +416,7 @@ describe("the board menus", () => {
         ["Board", true],
         ["Notation", true],
         ["Engine", false],
+        ["Evaluation graph", false],
         ["Comments", false],
         ["Endgame tablebase", false],
       ] as const) {
@@ -534,7 +538,7 @@ describe("the board menus", () => {
       await game.click();
       await expect(menu(app)).not.toExist();
       await game.click();
-      await app.$("main cg-board").click();
+      await app.$("main[data-game] cg-board").click();
       await expect(menu(app)).not.toExist();
     },
   );
@@ -620,9 +624,11 @@ describe("the board menus", () => {
         expect(await entries(app)).toEqual(viewEntries);
         for (const name of [
           "Board appearance…",
+          "Fold variations",
           "Board",
           "Notation",
           "Engine",
+          "Evaluation graph",
           "Comments",
           "Endgame tablebase",
           "Add database",
@@ -787,6 +793,7 @@ describe("the board menus", () => {
         "Board",
         "Notation",
         "Engine",
+        "Evaluation graph",
         "Comments",
       ]) {
         await app.keys("ArrowDown");

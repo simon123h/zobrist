@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -15,30 +16,38 @@ use crate::pgn_history::{PgnHistory, SaveTarget};
 use crate::{PendingWrite, StagingDirectory};
 
 /// A PGN change refused before publication.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PgnWriteConflict {
     /// The game in this row differs from the one the board opened.
     GameChanged,
     /// Another change still holds the file's history lock.
     HistoryLocked,
+    /// The game in this row holds text that the reader did not keep, so the board never showed
+    /// it. The sentence says which.
+    PartlyRead(String),
 }
 
 impl PgnWriteConflict {
     /// Identifies store refusals among the errors returned by a PGN write.
     #[must_use]
     pub fn from_io_error(error: &io::Error) -> Option<Self> {
-        error.get_ref()?.downcast_ref::<Self>().copied()
+        error.get_ref()?.downcast_ref::<Self>().cloned()
     }
 }
 
 impl std::fmt::Display for PgnWriteConflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::GameChanged => {
-                "The file changed since this game was opened. Save it as a new game."
+        match self {
+            Self::GameChanged => formatter
+                .write_str("The file changed since this game was opened. Save it as a new game."),
+            Self::HistoryLocked => {
+                formatter.write_str("Another change to this file is still running. Try again.")
             }
-            Self::HistoryLocked => "Another change to this file is still running. Try again.",
-        })
+            Self::PartlyRead(unread) => write!(
+                formatter,
+                "Only a part of this game could be read. Save it as a new game. {unread}"
+            ),
+        }
     }
 }
 
@@ -106,6 +115,7 @@ impl PgnBatch {
                 game,
                 range: Some(range),
                 problem,
+                ..
             } = entry
             {
                 // The board reader checks standard chess moves even for a variant export.
@@ -310,7 +320,9 @@ fn stage_with_added<E: From<io::Error>>(
 
 /// Replaces game `number` of a PGN file, counting from 1, and keeps every other byte of the
 /// file. Returns any warning about capturing the previous state. If supplied, the expected
-/// game must still occupy that row. A mismatch returns [`PgnWriteConflict::GameChanged`].
+/// game must still occupy that row. A mismatch returns [`PgnWriteConflict::GameChanged`]. A
+/// row with text that the reader did not keep returns [`PgnWriteConflict::PartlyRead`], because
+/// whoever supplies the game that they read there does not know of that text.
 /// The new game stands where the old one stood, written as [`pgn::write_game`] writes it.
 /// Follows symbolic links and stages the new file beside the destination.
 ///
@@ -334,20 +346,33 @@ pub fn replace_pgn_game(
     let mut games = 0;
     let mut found = None;
     let mut expected_matches = expected_game.is_none();
+    let mut unread = None;
     pgn::read_games(&old, |entry| {
         if let Entry::Game {
-            range, game: held, ..
+            range,
+            game: held,
+            problem,
+            skips_text,
         } = entry
         {
             games += 1;
             if games == number.get() {
                 found = Some(range);
                 expected_matches = expected_game.is_none_or(|game| *held == *game);
+                unread = match problem {
+                    Some(problem) => Some(format!("Problem: {}.", problem.reason)),
+                    None => skips_text.then(|| {
+                        "Not read: text such as a comment behind \";\" or a word that is not a move.".to_owned()
+                    }),
+                };
             }
         }
     })?;
     if !expected_matches {
         return Err(PgnWriteConflict::GameChanged.into());
+    }
+    if let Some(unread) = unread.filter(|_| expected_game.is_some()) {
+        return Err(PgnWriteConflict::PartlyRead(unread).into());
     }
     let range = match found {
         Some(Some(range)) => range,
@@ -414,6 +439,36 @@ pub fn read_pgn_game(source: &Path, number: NonZeroU64) -> io::Result<Option<Gam
             }
         }
     })?;
+    Ok(found)
+}
+
+/// Reads the games with these numbers in the order asked for, if the file still has the version
+/// its list was read from. `None` stands for a number behind the last game.
+/// A game with a problem comes as the part that the reader kept.
+pub fn read_listed_pgn_games(
+    path: &Path,
+    version: &str,
+    numbers: &[NonZeroU64],
+) -> io::Result<Vec<Option<Game>>> {
+    let destination = path.canonicalize()?;
+    let mut source = VersionReader::new(&destination, File::open(&destination)?);
+    let mut places: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (place, number) in numbers.iter().enumerate() {
+        places.entry(number.get()).or_default().push(place);
+    }
+    let mut found = vec![None; numbers.len()];
+    let mut games = 0;
+    pgn::read_games(&mut source, |entry| {
+        if let Entry::Game { game, .. } = entry {
+            games += 1;
+            for place in places.get(&games).into_iter().flatten() {
+                found[*place] = Some((*game).clone());
+            }
+        }
+    })?;
+    if source.version() != version {
+        return Err(list_changed());
+    }
     Ok(found)
 }
 

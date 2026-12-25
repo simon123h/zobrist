@@ -20,6 +20,14 @@ pub fn movetext(text: &str, needs_before_marker: bool) -> Cow<'_, str> {
     }
 }
 
+/// The text of a comment without the marker that [`movetext`] can put before it.
+#[must_use]
+pub fn without_marker(movetext: &str) -> &str {
+    let text = movetext.strip_prefix(BEFORE);
+    text.or_else(|| movetext.strip_prefix(LITERAL))
+        .unwrap_or(movetext)
+}
+
 /// The evaluation of a position, always from White's point of view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evaluation {
@@ -27,6 +35,41 @@ pub enum Evaluation {
     Centipawns(i32),
     /// Moves to mate. White mates with a positive value and Black with a negative one.
     Mate(i32),
+}
+
+impl Evaluation {
+    /// Reads a value that [`MoveReadings`] returned. A mate in no moves names no winner.
+    #[must_use]
+    pub fn from_reading(text: &str) -> Option<Self> {
+        if let Some(moves) = text.strip_prefix('#') {
+            let moves: i32 = moves.parse().ok()?;
+            return (moves != 0).then_some(Self::Mate(moves));
+        }
+        let pawns: f64 = text.parse().ok()?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "A value beyond the range takes its nearest end."
+        )]
+        let centipawns = (pawns * 100.0).round() as i32;
+        Some(Self::Centipawns(centipawns))
+    }
+
+    /// Hundredths of a pawn, at most ten pawns either way. Without the limit one blunder in a
+    /// decided game would hide every other move.
+    #[must_use]
+    pub fn limited_centipawns(self) -> i32 {
+        const LIMIT: i32 = 1000;
+        match self {
+            Self::Centipawns(value) => value.clamp(-LIMIT, LIMIT),
+            Self::Mate(moves) => LIMIT * moves.signum(),
+        }
+    }
+
+    /// White's winning chances from -1 to 1. The curve is that of Lichess.
+    #[must_use]
+    pub fn winning_chances(self) -> f64 {
+        2.0 / (1.0 + (-0.003_682_08 * f64::from(self.limited_centipawns())).exp()) - 1.0
+    }
 }
 
 impl fmt::Display for Evaluation {
@@ -153,6 +196,21 @@ fn read_clock(time: &str) -> Option<&str> {
     (digits(hours) && under_sixty(minutes) && under_sixty(whole_part(seconds)?)).then_some(time)
 }
 
+/// The time a player typed, as PGN writes it. The hours may be left out, so `90:00` is an hour
+/// and a half.
+fn typed_clock(time: &str) -> Option<String> {
+    if let Some(time) = read_clock(time) {
+        return Some(time.to_owned());
+    }
+    let (minutes, seconds) = time.split_once(':')?;
+    if !digits(minutes) {
+        return None;
+    }
+    let minutes = minutes.parse::<u32>().ok()?;
+    let time = format!("{}:{:02}:{seconds}", minutes / 60, minutes % 60);
+    read_clock(&time).map(str::to_owned)
+}
+
 fn commands(comment: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
     comment.match_indices("[%").filter_map(|(start, prefix)| {
         let body_start = start + prefix.len();
@@ -180,7 +238,7 @@ pub(crate) fn set_time(comments: &mut Vec<String>, name: &str, time: &str) -> Op
         });
         return Some(());
     }
-    let time = read_clock(time)?;
+    let time = typed_clock(time)?;
     set_command(comments, format!("[%{name} {time}]"), |body| {
         command_time(body, name).map(|old| old == time)
     });

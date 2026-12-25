@@ -4,9 +4,14 @@ use std::path::Path;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::http::header;
-use axum::response::Html;
+use axum::http::{HeaderValue, header};
+use axum::response::{Html, IntoResponse as _};
 use axum::routing::get;
+
+/// The sets that a player can choose under Settings.
+const PIECE_SETS: [&str; 6] = [
+    "cburnett", "merida", "mpchess", "chessnut", "studio", "firi",
+];
 
 pub(super) fn routes(directory: &Path) -> io::Result<Router> {
     // Register the files once so request paths are never used for file access.
@@ -25,8 +30,11 @@ pub(super) fn routes(directory: &Path) -> io::Result<Router> {
     let mut routes = Router::new()
         .route("/", index.clone())
         .route("/index.html", index);
-    let pieces = directory.join("pieces").join("cburnett");
-    if pieces.try_exists()? {
+    for set in PIECE_SETS {
+        let pieces = directory.join("pieces").join(set);
+        if !pieces.try_exists()? {
+            continue;
+        }
         if pieces.canonicalize()? != pieces {
             return Err(io::Error::other("Expected a local piece set."));
         }
@@ -34,7 +42,7 @@ pub(super) fn routes(directory: &Path) -> io::Result<Router> {
         if license.try_exists()? && license.symlink_metadata()?.is_file() {
             let text = fs::read_to_string(license)?;
             routes = routes.route(
-                "/pieces/cburnett/LICENSE.txt",
+                &format!("/pieces/{set}/LICENSE.txt"),
                 get(move || async move { text }),
             );
         }
@@ -46,7 +54,7 @@ pub(super) fn routes(directory: &Path) -> io::Result<Router> {
                     let image = Bytes::from(fs::read(path)?);
                     routes =
                         routes.route(
-                            &format!("/pieces/cburnett/{name}"),
+                            &format!("/pieces/{set}/{name}"),
                             get(move || async move {
                                 ([(header::CONTENT_TYPE, "image/svg+xml")], image)
                             }),
@@ -85,13 +93,26 @@ pub(super) fn routes(directory: &Path) -> io::Result<Router> {
             Some("png") => "image/png",
             Some("webp") => "image/webp",
             Some("woff2") => "font/woff2",
-            Some("txt") if name == "inter-license.txt" => "text/plain; charset=utf-8",
+            Some("wasm") => "application/wasm",
+            Some("txt") if matches!(name, "inter-license.txt" | "stockfish-license.txt") => {
+                "text/plain; charset=utf-8"
+            }
             _ => continue,
         };
         let bytes = Bytes::from(fs::read(entry.path())?);
         routes = routes.route(
             &format!("/assets/{name}"),
-            get(move || async move { ([(header::CONTENT_TYPE, content_type)], bytes) }),
+            get(move || async move {
+                let mut response = ([(header::CONTENT_TYPE, content_type)], bytes).into_response();
+                if content_type == "application/wasm" {
+                    // An engine is large, and its name changes with its content.
+                    response.headers_mut().insert(
+                        header::CACHE_CONTROL,
+                        HeaderValue::from_static("public, max-age=31536000, immutable"),
+                    );
+                }
+                response
+            }),
         );
     }
     Ok(routes)

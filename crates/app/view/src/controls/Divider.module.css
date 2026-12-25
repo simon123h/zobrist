@@ -1,0 +1,18 @@
+.divider {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: none;
+  cursor: col-resize;
+  touch-action: none;
+  background:
+    linear-gradient(var(--analysis-line) 0 0) center / 1px 100% no-repeat;
+}
+.divider:is(:hover, :focus-visible, :active) {
+  background-color: var(--analysis-tint);
+  --analysis-line: var(--analysis-accent);
+}
+.divider[aria-orientation="horizontal"] {
+  cursor: row-resize;
+  background-size: 100% 1px;
+}

@@ -1,16 +1,3 @@
-.title {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  font-weight: var(--top-bar-name-weight);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.title ~ div {
-  margin-left: auto;
-}
-
 .catalog {
   flex: 1;
   min-height: 0;
@@ -19,6 +6,14 @@
 
 .credit {
   flex: none;
+}
+
+.signIn {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: var(--files-toolbar-gap);
+  padding: var(--annotation-panel-padding);
 }
 
 /* In a low tile the panel scrolls past the credit, so the results always keep a few rows. */

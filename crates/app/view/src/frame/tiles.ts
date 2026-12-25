@@ -28,8 +28,6 @@ export type Tile = {
   readonly kind: TileKind;
   /** The reference face that Compare reuses, even after a manual resize. */
   readonly comparison?: true;
-  /** Extra engine tiles stay independent of the board toolbar. */
-  readonly manual?: true;
 };
 
 type Direction = "row" | "column";
@@ -314,11 +312,13 @@ export function readTiling(value: unknown): Tiling | undefined {
     if (typeof name !== "string" || names.has(name)) return;
     const kind = tileKinds.get(name);
     if (!kind || kind !== storedKind) return;
-    if (manual !== undefined) {
-      if (manual !== true || kind !== "Engine" || comparison !== undefined)
-        return;
-      tiles.push({ name, kind, manual });
-    } else if (comparison !== undefined) {
+    // Layouts saved by earlier versions mark an engine tile that the player added.
+    if (
+      manual !== undefined &&
+      (manual !== true || kind !== "Engine" || comparison !== undefined)
+    )
+      return;
+    if (comparison !== undefined) {
       if (comparison !== true || kind !== "Database" || comparing) return;
       comparing = true;
       tiles.push({ name, kind, comparison });
@@ -386,6 +386,8 @@ function comparisonTree(tiles: readonly Tile[], page?: Size, gap = 0) {
 
 /** Reapplying Compare restores its proportions, keeping other open references and tasks. */
 export function compareTiles(tiling: Tiling): Tiling | undefined {
+  if (!faces.some(({ beside }) => "startComparison" in beside))
+    return undefined;
   const tiles = [...tiling.tiles];
   for (const kind of ["Board", "Notation"] as const)
     if (!tiles.some((tile) => tile.kind === kind))
@@ -402,6 +404,8 @@ export function layOutAutomatically({ tiles }: Tiling): Tiling {
 
 export function mayAdd({ tiles }: Tiling, kind: TileKind) {
   return (
+    // The web app leaves components out of the list, and their kinds of tiles with them.
+    kindOrder.includes(kind) &&
     tiles.length < pageLimit &&
     tiles.filter((tile) => tile.kind === kind).length < kinds[kind].limit
   );
@@ -527,12 +531,8 @@ export function addTile(
   tiling: Tiling,
   kind: TileKind,
   drawn: Arrangement,
-  manual = false,
 ): Tiling {
-  const tile = {
-    ...newTile(tiling.tiles, kind),
-    ...(kind === "Engine" && manual && { manual: true as const }),
-  };
+  const tile = newTile(tiling.tiles, kind);
   const tiles = [...tiling.tiles, tile];
   return tiling.layout === "Automatic"
     ? automatic(tiles)
@@ -594,7 +594,8 @@ export function closeTile(
 }
 
 export type TileMove = {
-  readonly target: string;
+  /** The tile that the moved one lands beside. Without one it lands at the edge of the page. */
+  readonly target: string | undefined;
   readonly side: Side;
   readonly result: Tiling;
   readonly preview: Rectangle;
@@ -633,6 +634,38 @@ function reordered(
   return undefined;
 }
 
+/**
+ * The tree with `name` along a whole edge of the page. It keeps its size in the other direction
+ * up to a third of the page, so a tile that was as high as the page does not fill it.
+ */
+function placedAtPageEdge(
+  drawn: Arrangement,
+  name: string,
+  side: Side,
+  page: Size,
+): Tree | undefined {
+  const { tree } = drawn;
+  if (tree === undefined || typeof tree === "string") return tree;
+  const direction = alongSide(side);
+  const first = beforeTarget(side);
+  const source =
+    tree.direction === direction &&
+    tree.parts.find((part) => part.tree === name);
+  if (source) {
+    if (tree.parts.at(first ? 0 : -1) === source) return tree;
+    const rest = tree.parts.filter((part) => part !== source);
+    return split(direction, first ? [source, ...rest] : [...rest, source]);
+  }
+  const touched = touchedOn(drawn, name);
+  const along = lengthAlong(direction);
+  const share = Math.min(1 / 3, touched.size[along] / page[along]);
+  const pair = [
+    { share: 1 - share, tree: without(tree, name, touched) },
+    { share, tree: name },
+  ];
+  return split(direction, first ? pair.reverse() : pair);
+}
+
 /** Only offer drops that change the layout and fit on the current page. */
 export function tileMoves(
   tiling: Tiling,
@@ -642,53 +675,104 @@ export function tileMoves(
   const drawn = arrange(tiling, page, page.gap);
   if (!drawn.tree || !drawn.rectangles[name]) return [];
   const moves: TileMove[] = [];
+  const offer = (
+    target: string | undefined,
+    side: Side,
+    next: Tree | undefined,
+  ) => {
+    if (next === drawn.tree) return;
+    const result: Tiling = {
+      tiles: tiling.tiles,
+      tree: next,
+      layout: "Custom",
+    };
+    const { rectangles, needs } = arrange(result, page, page.gap);
+    const preview = rectangles[name];
+    if (preview && needs.width <= page.width && needs.height <= page.height)
+      moves.push({ target, side, result, preview });
+  };
+  // Beside a single other tile every move spans the page anyway.
+  if (tiling.tiles.length > 2)
+    for (const side of sides)
+      offer(undefined, side, placedAtPageEdge(drawn, name, side, page));
   for (const { name: target } of tiling.tiles) {
     if (target === name) continue;
     const tree = without(drawn.tree, name, touchedOn(drawn, name), target);
     if (!tree) continue;
     const rest = arrange({ ...tiling, tree, layout: "Custom" }, page, page.gap);
-    for (const side of sides) {
-      const next: Tree | undefined =
+    for (const side of sides)
+      offer(
+        target,
+        side,
         reordered(drawn.tree, name, target, side) ??
-        placedBeside(tree, name, target, side, 0.5, touchedOn(rest, target));
-      if (next === drawn.tree) continue;
-      const result: Tiling = {
-        tiles: tiling.tiles,
-        tree: next,
-        layout: "Custom",
-      };
-      const { rectangles, needs } = arrange(result, page, page.gap);
-      const preview = rectangles[name];
-      if (preview && needs.width <= page.width && needs.height <= page.height)
-        moves.push({ target, side, result, preview });
-    }
+          placedBeside(tree, name, target, side, 0.5, touchedOn(rest, target)),
+      );
   }
   return moves;
 }
 
-/** Each edge takes the nearest third of its tile. Leave the middle free to cancel. */
+/** How close to the edge of the page, in pixels, a drop goes along the whole edge. */
+const pageEdgeReach = 24;
+
+/**
+ * The move for a drop of the tile `name` at a point. Close to the edge of the page it goes along
+ * that edge. Elsewhere it goes to the nearest edge that the tile under the pointer offers, and a
+ * gap belongs to the nearer tile. Over the moving tile itself there is none, so it stays.
+ */
 export function tileMoveAt(
   moves: readonly TileMove[],
   drawn: Arrangement,
+  page: Size,
+  name: string,
   x: number,
   y: number,
 ) {
-  for (const [target, rectangle] of Object.entries(drawn.rectangles)) {
-    const across = (x - rectangle.x) / rectangle.width;
-    const down = (y - rectangle.y) / rectangle.height;
-    const distance = Math.min(across, 1 - across, down, 1 - down);
-    if (distance < 0 || distance > 1 / 3) continue;
-    const side =
-      distance === across
-        ? "left"
-        : distance === 1 - across
-          ? "right"
-          : distance === down
-            ? "above"
-            : "below";
-    return moves.find((move) => move.target === target && move.side === side);
-  }
-  return undefined;
+  const outside = ([, { x: left, y: top, width, height }]: [
+    string,
+    Rectangle,
+  ]) =>
+    Math.hypot(
+      Math.max(left - x, 0, x - left - width),
+      Math.max(top - y, 0, y - top - height),
+    );
+  const [nearest] = Object.entries(drawn.rectangles).toSorted(
+    (one, other) => outside(one) - outside(other),
+  );
+  if (!nearest) return undefined;
+  const [target, rectangle] = nearest;
+  const nearestOf = (
+    offered: readonly TileMove[],
+    { x: left, y: top, width, height }: Rectangle,
+    unit: Size,
+  ) => {
+    const distances = {
+      left: (x - left) / unit.width,
+      right: (left + width - x) / unit.width,
+      above: (y - top) / unit.height,
+      below: (top + height - y) / unit.height,
+    };
+    const [move] = offered.toSorted(
+      (one, other) => distances[one.side] - distances[other.side],
+    );
+    return move && { move, distance: distances[move.side] };
+  };
+  // The grip is at the upper right of its tile, so at the edges beside it a drag that has
+  // hardly begun would already move the tile.
+  const atPage = nearestOf(
+    moves.filter(
+      (move) =>
+        move.target === undefined &&
+        (target !== name || move.side === "left" || move.side === "below"),
+    ),
+    { x: 0, y: 0, ...page },
+    { width: 1, height: 1 },
+  );
+  if (atPage && atPage.distance <= pageEdgeReach) return atPage.move;
+  return nearestOf(
+    moves.filter((move) => move.target === target),
+    rectangle,
+    rectangle,
+  )?.move;
 }
 
 function withShares(

@@ -1,0 +1,229 @@
+.area {
+  container: preview-area / size;
+  flex: 1;
+  min-height: 64px;
+  display: flex;
+  margin-top: var(--tab-strip-gap);
+}
+.split {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  border: none;
+  padding: 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+}
+.split:has(> hr) {
+  grid-template-columns: minmax(0, 1fr) var(--collection-inset) max(
+      128px,
+      var(--preview-width)
+    );
+}
+@container preview-area (width < 760px) and (height >= 440px) {
+  .split:has(> hr) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) var(--collection-inset) var(
+        --preview-height
+      );
+  }
+}
+
+.panel {
+  --inset: var(--files-toolbar-gap);
+  container: preview / size;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--tab-strip-gap);
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel button:enabled {
+  cursor: pointer;
+}
+
+.panel :is(.heading, .actions) button:enabled:hover {
+  background-color: var(--current-entry-background-color);
+}
+
+.panel p {
+  margin: var(--collection-inset) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.panel [role="alert"] {
+  color: var(--refusal-color);
+}
+
+.heading,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--tab-strip-gap);
+}
+
+.heading > div {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.caption,
+.notice {
+  font-size: var(--analysis-subtitle-size);
+  color: var(--analysis-muted);
+}
+
+.panel .heading h2 {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: var(--analysis-heading-weight);
+  font-size: var(--collection-heading-size);
+}
+
+.content {
+  display: grid;
+  gap: var(--inset);
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  margin-top: var(--inset);
+}
+
+.diagram {
+  container-type: inline-size;
+  /* The annotations need as much room as the squares. */
+  width: min(
+    100%,
+    calc(100cqh - 11rem),
+    calc(50cqh + 2 * var(--board-frame-width))
+  );
+  aspect-ratio: 1;
+  justify-self: center;
+  align-self: center;
+}
+
+.moves {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--tile-scrollbar-color) transparent;
+  scrollbar-width: thin;
+}
+
+.actions {
+  margin-top: var(--inset);
+  flex: none;
+}
+
+.step {
+  min-width: var(--list-date-width);
+  text-align: center;
+  font-weight: var(--analysis-main-weight);
+}
+
+.insert {
+  composes: actionButton from global;
+  margin-left: auto;
+}
+
+.insert:disabled {
+  color: var(--dim-icon-button-color);
+  cursor: default;
+}
+
+.actions:not(:has(.insert)) {
+  justify-content: center;
+}
+
+/* The breakpoints below fit the row without Insert, so a narrow row wraps before it overflows. */
+.actions:has(.insert) {
+  flex-wrap: wrap;
+}
+
+@container preview (height < 340px) or ((height < 440px) and (width >= 375px)) {
+  .content {
+    grid-template-columns: minmax(0, 1fr) min(32%, var(--collection-width));
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .diagram {
+    width: min(100%, calc(100cqh - 6rem));
+  }
+}
+
+@container preview (width < 380px) {
+  .step {
+    display: none;
+  }
+}
+
+@container preview (width < 275px) or (height < 300px) {
+  .caption {
+    display: none;
+  }
+  .panel .heading h2 {
+    font-size: var(--analysis-subtitle-size);
+  }
+  .heading,
+  .actions,
+  .content {
+    --inset: var(--move-gap);
+    --icon-button-width: 22px;
+    --icon-button-height: 24px;
+    gap: var(--move-gap);
+  }
+  .panel .insert {
+    height: var(--icon-button-height);
+    padding: 0 var(--tab-strip-gap);
+    gap: var(--move-gap);
+    white-space: nowrap;
+    font-size: var(--game-data-name-size);
+  }
+}
+
+@container preview (height < 300px) {
+  .diagram {
+    width: min(100%, calc(100cqh - 54px));
+  }
+}
+@container preview (width < 187px) or (height < 130px) {
+  .actions > button:first-child,
+  .actions > button:nth-child(5) {
+    display: none;
+  }
+}
+
+@container preview (height < 130px) {
+  .heading,
+  .actions {
+    --icon-button-height: 20px;
+    position: absolute;
+    right: var(--tab-strip-gap);
+    width: 60px;
+    justify-content: space-evenly;
+  }
+  .heading > div,
+  .step,
+  .actions > .insert {
+    display: none;
+  }
+  .actions {
+    bottom: 0;
+    flex-wrap: wrap;
+  }
+  .content {
+    margin: 0 64px 0 0;
+    grid-template-columns: minmax(0, 100cqh) minmax(0, 1fr);
+  }
+  .diagram {
+    width: min(100%, 100cqh);
+  }
+}

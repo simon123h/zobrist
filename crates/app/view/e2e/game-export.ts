@@ -1,8 +1,31 @@
 import { once } from "node:events";
-import { createServer } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { text } from "node:stream/consumers";
 
 const portVariable = "ZOBRIST_TEST_EXPORT_PORT";
+
+/**
+ * Files asks for the public list of tournaments by itself, whatever a test does. Only that one
+ * request passes unrecorded, and only while it says nothing about the player.
+ */
+export function refuseTournamentList(
+  request: IncomingMessage,
+  response: ServerResponse,
+) {
+  if (
+    request.method !== "GET" ||
+    request.url !== "/api/broadcast/top" ||
+    request.headers.authorization !== undefined ||
+    request.headers.cookie !== undefined
+  )
+    return false;
+  response.writeHead(404).end();
+  return true;
+}
 
 type PlayerReply = "games" | "empty" | "refused" | "hold";
 
@@ -200,6 +223,7 @@ export async function startGameExports() {
 
     const path = request.url ?? "/";
     const url = new URL(path, "http://127.0.0.1");
+    if (refuseTournamentList(request, response)) return;
     requests.push(path);
     if (url.pathname.startsWith("/api/study/")) {
       if (
@@ -319,13 +343,27 @@ export async function startGameExports() {
         return;
       }
       response.writeHead(status, { "Content-Type": "application/json" }).end(
-        JSON.stringify({
-          category: "draw",
-          moves: [
-            { uci: "e8d7", san: "Kxd7", category: "draw" },
-            { uci: "e8f8", san: "Kf8", category: "win" },
-          ],
-        }),
+        JSON.stringify(
+          url.searchParams.get("fen")?.includes(" b ")
+            ? {
+                category: "draw",
+                dtm: 0,
+                dtz: 0,
+                moves: [
+                  { uci: "e8d7", san: "Kxd7", category: "draw", dtm: 0 },
+                  { uci: "e8f8", san: "Kf8", category: "win", dtm: 17 },
+                ],
+              }
+            : {
+                category: "win",
+                dtm: 17,
+                dtz: 17,
+                moves: [
+                  { uci: "a1b2", san: "Kb2", category: "loss", dtm: -16 },
+                  { uci: "d7d8", san: "Qd8+", category: "loss", dtz: -22 },
+                ],
+              },
+        ),
       );
     } else if (
       request.method === "GET" &&

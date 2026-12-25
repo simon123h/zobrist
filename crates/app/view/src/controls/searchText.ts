@@ -41,3 +41,28 @@ export function searchText(text: string) {
     .replace(/\p{M}/gu, "")
     .replace(specialLetter, (letter) => plainLetters[letter] ?? letter);
 }
+
+const wordsOf = (plain: string) =>
+  plain.split(/[^\p{Alphabetic}\p{N}]+/u).filter(Boolean);
+
+/**
+ * Finds the names that hold the typed text, and those in which each typed word begins a word of
+ * its own, whatever their order and the commas between them.
+ */
+export function playerSearch(typed: string) {
+  const text = searchText(typed);
+  // A long word fits no more names than its beginning does, so it chooses first.
+  const words = wordsOf(text).toSorted((a, b) => b.length - a.length);
+  return (name: string) => {
+    const plain = searchText(name);
+    if (plain.includes(text)) return true;
+    const free = wordsOf(plain);
+    return (
+      words.length > 0 &&
+      words.every((word) => {
+        const place = free.findIndex((other) => other.startsWith(word));
+        return place >= 0 && free.splice(place, 1).length > 0;
+      })
+    );
+  };
+}

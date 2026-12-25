@@ -15,6 +15,7 @@ const hooks = vi.hoisted(() => ({
   nextEffect: 0,
   waiting: [] as (() => void)[],
   changed: false,
+  record: vi.fn(),
 }));
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
@@ -47,7 +48,12 @@ vi.mock("react", async (original) => {
         },
       ];
     },
-    useRef: (current: unknown) => ({ current }),
+    use: () => hooks.record,
+    useRef(current: unknown) {
+      const index = hooks.nextState++;
+      hooks.states[index] ??= { current };
+      return hooks.states[index];
+    },
     useId: () => "scope",
     useEffect,
     useLayoutEffect: useEffect,
@@ -70,6 +76,7 @@ type Shown = {
     title?: string;
     disabled?: boolean;
     onClick?: (event: object) => void;
+    ref?: { current: unknown };
     fen?: string;
     bottomSide?: string;
     "aria-label"?: string;
@@ -404,6 +411,7 @@ const open = (row: number, players: string, event: string) =>
   press(`#${row} · ${players} · ${event}`);
 
 beforeEach(() => {
+  hooks.record.mockClear();
   hooks.states.length = 0;
   hooks.effects.length = 0;
   hooks.waiting.length = 0;
@@ -478,6 +486,30 @@ test("the game controls visit the next and the previous match of the page, each 
   expect(button("#12 · Cy vs ? · Open").props.disabled).toBe(false);
   expect(position.mock.calls).toHaveLength(asked);
   expect(position.mock.lastCall?.slice(0, 3)).toEqual(["rapid", 2, knight.fen]);
+});
+
+test("Back to matches shows the list where the player left it", async () => {
+  /** Stands in for the panel on the page, which every drawing asks for again. */
+  function scrollPanel(scrollTop: number) {
+    const panel = { scrollTop };
+    const drawn = all(view).find(
+      ({ props }) => props["aria-label"] === "Zobrist Cloud",
+    );
+    if (!drawn?.props.ref) throw new Error("Zobrist Cloud panel");
+    drawn.props.ref.current = panel;
+    return panel;
+  }
+  const scrollTo = vi.fn();
+  vi.stubGlobal("window", { scrollY: 651, scrollTo });
+  await secondPage();
+  scrollPanel(2403);
+  await open(11, "Ada vs Ben", "Cup");
+  scrollPanel(0);
+  await press("Next game");
+  const panel = scrollPanel(0);
+  await press("Back to matches");
+  expect(panel.scrollTop).toBe(2403);
+  expect(scrollTo.mock.calls).toEqual([[0, 651]]);
 });
 
 test("White sits below and Black above until the board is flipped, and the turn marker follows the position on the board", async () => {
@@ -593,12 +625,12 @@ test("analyzing a game starts from the position on the board, also away from the
   await open(11, "Ada vs Ben", "Cup");
   await press("Previous move");
   expect(board()?.fen).toBe(e5.fen);
-  await press("Analyze game");
+  await press("Analyse game");
   expect(analyze).toHaveBeenCalledExactlyOnceWith(ada, 2);
 
   await key("Home");
   expect(board()?.fen).toBe(start.fen);
-  await press("Analyze game");
+  await press("Analyse game");
   expect(analyze).toHaveBeenLastCalledWith(ada, 0);
 });
 
@@ -623,7 +655,7 @@ test("a game that cannot open says so beside the game on screen and leaves its c
   expect(alerts()).toEqual([]);
   expect(listed()).toBe("Game 2 of 2");
   expect(all(view).map(text)).toContain("Cy – ?");
-  await press("Analyze game");
+  await press("Analyse game");
   expect(analyze).toHaveBeenCalledExactlyOnceWith(cy, 5);
 });
 
@@ -815,6 +847,30 @@ test("at 2. Nf3 the reply stands with its games, and every step of the analysis 
   expect(board()?.fen).toBe(knight.fen);
   expect(currentMoves()).toEqual(["2. Nf3"]);
   expect(searches()).toEqual(sent);
+});
+
+test("the log gets one entry for a search, whatever the player looks at after it", async () => {
+  await secondPage();
+  await open(11, "Ada vs Ben", "Cup");
+  await press("Analyse game");
+  boardFen = e5.fen;
+  await settle();
+  expect(searches().length).toBeGreaterThan(4);
+  const found = { kind: "searched", place: "position", found: true };
+  expect(hooks.record.mock.calls).toEqual([
+    [found],
+    [{ kind: "clicked", button: "analyse-game" }],
+  ]);
+  hooks.record.mockClear();
+  position.mockResolvedValueOnce({
+    fen: e5.fen,
+    moves: [],
+    games: [],
+    total: 0,
+  });
+  choose("blitz");
+  await settle();
+  expect(hooks.record.mock.calls).toEqual([[{ ...found, found: false }]]);
 });
 
 test("a new search starts again at the analysis board, also after a failure", async () => {

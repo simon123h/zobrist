@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
+import { GamePreview } from "../../controls/GamePreview";
 import { MatchingGames } from "./Comparison";
-import { GamePreview } from "./GamePreview";
 
 test("the collection preview keeps the list beside an adjustable board", () => {
   const game = {
@@ -11,10 +11,10 @@ test("the collection preview keeps the list beside an adjustable board", () => {
   };
   const inline = renderToStaticMarkup(
     <GamePreview game={game} onClose={vi.fn()}>
-      <table aria-label="Collection games" />
+      <table aria-label="Database games" />
     </GamePreview>,
   );
-  expect(inline).toContain('aria-label="Collection games"');
+  expect(inline).toContain('aria-label="Database games"');
   expect(inline).toContain('aria-label="Resize game preview"');
   expect(inline).toContain('<aside aria-label="Game preview"');
   expect(inline).not.toContain("<dialog");
@@ -22,10 +22,10 @@ test("the collection preview keeps the list beside an adjustable board", () => {
   expect(inline).toContain('aria-label="Close preview"');
   const closed = renderToStaticMarkup(
     <GamePreview game={undefined} onClose={vi.fn()}>
-      <table aria-label="Collection games" />
+      <table aria-label="Database games" />
     </GamePreview>,
   );
-  expect(closed).toContain('aria-label="Collection games"');
+  expect(closed).toContain('aria-label="Database games"');
   expect(closed).not.toContain("<aside");
   expect(closed).not.toContain("Resize game preview");
 });

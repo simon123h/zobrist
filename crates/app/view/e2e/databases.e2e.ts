@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@wdio/globals";
 import { reload } from "./board";
 import { visitPage } from "./desktop-session";
-import { openFile } from "./file-picker";
+import { answerNextPicker, openFile } from "./file-picker";
 import {
   allCollections,
   documentTab,
@@ -21,10 +21,10 @@ let app: WebdriverIO.Browser;
 const main = () => app.$("main:not([hidden])");
 const entry = () =>
   main().$(
-    'section[aria-label="Collections"] button[aria-label="Masters.zobrist"]',
+    'section[aria-label="Databases"] button[aria-label="Masters.zobrist"]',
   );
 const refresh = () =>
-  main().$('section[aria-label="Selected collection"] h2 button');
+  main().$('section[aria-label="Selected database"] h2 button');
 const count = () => main().$("span=2 games");
 
 function databaseCommand(...args: string[]) {
@@ -74,9 +74,11 @@ describe("local databases", () => {
         );
         await reload(app);
         await showFiles(app);
-        const overview = main().$('section[aria-label="Collections"]');
-        await expect(overview.$("h2")).toHaveText(/^General\s*1$/);
-        await expect(overview.$("h2 span")).toHaveText("1");
+        const overview = main().$('section[aria-label="Databases"]');
+        await main().$("aria/List").click();
+        const group = overview.$('section[aria-label="General"]');
+        await expect(group.$("h2")).toHaveText(/^General\s*1$/);
+        await expect(group.$("h2 span")).toHaveText("1");
         await expect(
           overview.$$('button[aria-label="Masters.zobrist"]'),
         ).toBeElementsArrayOfSize(1);
@@ -103,9 +105,7 @@ describe("local databases", () => {
         renameSync(database, moved);
         await refresh().click();
         await expect(
-          main().$(
-            'section[aria-label="Selected collection"] p[role="status"]',
-          ),
+          main().$('section[aria-label="Selected database"] p[role="status"]'),
         ).toHaveText("File unavailable");
         await expect(count()).not.toExist();
         renameSync(moved, database);
@@ -116,9 +116,46 @@ describe("local databases", () => {
         await expect(
           main().$('button[aria-label="Invalid.zobrist"]'),
         ).not.toExist();
+        const manage = async (name: string) => {
+          await main().$("aria/Manage Masters.zobrist").click();
+          const command = app
+            .$('[role="menu"][aria-label="Manage database"]')
+            .$(`aria/${name}`);
+          await expect(command).toBeDisplayed();
+          return command;
+        };
+        const suggestion = async (name: string, destination: string | null) => {
+          const command = await manage(name);
+          await answerNextPicker("PickNewDatabasePath", destination, app);
+          await command.click();
+          await app.waitUntil(() =>
+            app.execute<boolean, []>("return Boolean(window.pickerRequest)"),
+          );
+          return app.execute("return window.pickerRequest");
+        };
+        const [day] = execFileSync("date", ["+%F"], {
+          encoding: "utf8",
+        }).split("\n");
+        const backup = join(directory, "Backup.zobrist");
+        expect(await suggestion("Save backup…", backup)).toEqual({
+          type: "PickNewDatabasePath",
+          backup: true,
+          name: `Masters backup ${day}`,
+        });
+        await expect(main().$(`p=Backup saved to ${backup}`)).toBeDisplayed();
+        expect(existsSync(backup)).toBe(true);
+        await expect(
+          main().$('button[aria-label="Backup.zobrist"]'),
+        ).not.toExist();
+        expect(await suggestion("Make a copy…", null)).toEqual({
+          type: "PickNewDatabasePath",
+          backup: false,
+          name: "Masters copy",
+        });
+
         await main().$("aria/Manage Masters.zobrist").click();
         await app
-          .$('[role="menu"][aria-label="Manage collection"]')
+          .$('[role="menu"][aria-label="Manage database"]')
           .$("button=Remove from Files")
           .click();
         await expect(entry()).not.toExist();

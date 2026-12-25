@@ -152,6 +152,8 @@
 .waiting {
   width: 100%;
   max-width: none;
+  border-radius: 0;
+  box-shadow: none;
   color: var(--text-color);
 }
 
@@ -173,14 +175,6 @@
 .closeQuestion {
   width: min(var(--dialog-width), 90vw);
   padding: var(--game-data-padding);
-  border: 1px solid var(--game-data-line-color);
-  border-radius: var(--entry-corner-radius);
-  background: var(--background-color);
-  color: inherit;
-}
-
-.closeQuestion::backdrop {
-  background: color-mix(in srgb, var(--text-color) 25%, transparent);
 }
 
 .closeQuestion h2 {

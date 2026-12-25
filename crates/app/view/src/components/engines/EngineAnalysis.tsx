@@ -1,9 +1,12 @@
 import { Cloud, Minus, Play, Plus, Settings, Square } from "lucide-react";
 import {
+  Fragment,
+  type MouseEvent,
   use,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -13,17 +16,22 @@ import {
   BoardIdentity,
   FaceIdentity,
   PublishAnalysis,
+  ShowOnBoard,
   StartFaceTasks,
   sameBoardPlace,
 } from "../../component";
+import styles from "../../controls/EngineAnalysis.module.css";
 import { IconButton } from "../../controls/IconButton";
+import { Menu, type MenuPoint } from "../../controls/Menu";
+import { searchMeasurements } from "../../controls/searchMeasurements";
 import type { AnalysisLine } from "../../generated/AnalysisLine";
 import type { CloudEngine } from "../../generated/CloudEngine";
 import type { EngineEntry } from "../../generated/EngineEntry";
+import type { LineStep } from "../../generated/LineStep";
 import type { Response } from "../../generated/Response";
 import { ask, errorText } from "../../ipc";
-import styles from "./EngineAnalysis.module.css";
 import {
+  chosenEngines,
   EngineSetup,
   engineLabel,
   holdDefaultForStart,
@@ -31,37 +39,41 @@ import {
   useEngineSettings,
 } from "./EnginesPage";
 import {
+  type EngineDisplay,
+  toggleDisplay,
+  useEngineDisplay,
+} from "./engineDisplay";
+import {
   cloudDisclosure,
   cloudEngines,
+  isCloudEngine,
   lichessLineTiles,
   useCloudEngines,
   useCloudLookup,
 } from "./LichessCloud";
+
+function shownParts(display: EngineDisplay) {
+  const parts = [
+    ["Show win probability", "chances"],
+    ["Show node count", "nodes"],
+    ["Show node speed", "speed"],
+  ] as const;
+  return parts.map(([name, part]) => ({
+    name,
+    checked: display[part],
+    disabled: false,
+    staysOpen: true,
+    run: () => toggleDisplay(part),
+  }));
+}
 
 type Snapshot = Extract<Response, { type: "Analysis" }>["snapshot"];
 type VariationSource =
   | Snapshot
   | (BoardPlace & { game: number; provider: CloudEngine });
 type Run = "Starting local" | "Local" | CloudEngine;
-const { panel, lineControls, live, setup, feedback, stored } = styles;
-const speed = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
-
-export function searchMeasurements(
-  depth: number | null,
-  nodesPerSecond: number | null,
-) {
-  const measurements = [];
-  if (depth !== null) measurements.push(`depth ${depth}`);
-  if (nodesPerSecond !== null) {
-    measurements.push(
-      nodesPerSecond < 1000
-        ? `${nodesPerSecond} N/s`
-        : `${speed.format(nodesPerSecond / 1000)} kN/s`,
-    );
-  }
-  return measurements.join(" · ");
-}
-
+type MenuLine = { row: VariationSource; moves: string[]; notation: string };
+const { panel, lineControls, setup, feedback, stored } = styles;
 let lastGeneration = 0;
 let requestedLines = 2;
 
@@ -72,6 +84,8 @@ export function followAnalysis(
   show: (snapshot: Snapshot) => void,
   name = "Engine analysis",
   tile = 1,
+  engine?: string,
+  threat?: number,
 ) {
   const generation = ++lastGeneration;
   const target = tile === 1 ? {} : { tile };
@@ -106,10 +120,14 @@ export function followAnalysis(
         type: "Searching",
         name,
         depth: null,
+        nodes: null,
         nodes_per_second: null,
+        threads: null,
+        hash: null,
         line_count: Math.min(askedLines, maximumLines),
         maximum_lines: maximumLines,
         lines: [],
+        ending: null,
       },
     });
   }
@@ -125,6 +143,8 @@ export function followAnalysis(
         type: "Analysis",
         game,
         ...target,
+        ...(type === "Start" && engine !== undefined && { engine }),
+        ...(type === "Start" && threat !== undefined && { threat }),
         action: type,
         line_count: askedCount,
         generation,
@@ -226,10 +246,15 @@ export function EngineAnalysis({
   game,
   origin,
   draw,
+  inCheck,
+  focused,
 }: {
   game: number;
   origin: BoardPlace;
   draw: Game["draw"];
+  inCheck: boolean;
+  /** Whether the keys of the board go to this one. */
+  focused: boolean;
 }) {
   const number = use(AnalysisTile);
   const board = use(BoardIdentity);
@@ -240,7 +265,7 @@ export function EngineAnalysis({
   const {
     state: inventory,
     entries,
-    localDefault: selected,
+    localDefault,
     busy,
     startBlocked,
     reading,
@@ -250,16 +275,22 @@ export function EngineAnalysis({
   } = useEngineSettings(true);
   const [program, setProgram] =
     useState<Pick<EngineEntry, "name" | "path" | "test">>();
-  const { preferred, available } = useCloudEngines();
+  const { available } = useCloudEngines();
+  const display = useEngineDisplay();
+  // Without a choice, or when the chosen engine is gone, the tile follows the default.
+  const [chosen, setChosen] = useState(() => chosenEngines.get(identity));
+  const cloudChoice = available.find((engine) => engine === chosen);
+  const chosenLocal = entries?.find(({ path }) => path === chosen);
+  const selected = chosenLocal ?? localDefault;
   const opening = use(StartFaceTasks);
   const [run, setRun] = useState<Run | undefined>(
-    opening ? (preferred ?? "Starting local") : undefined,
+    opening ? (cloudChoice ?? "Starting local") : undefined,
   );
   const [storedLines, setStoredLines] = useState(2);
   const cloudRun =
     run === "Starting local" || run === "Local" ? undefined : run;
-  // An idle tile previews the preferred engine. A running tile keeps the one it started.
-  const service = run ? cloudRun : preferred;
+  // An idle tile previews the engine it would start. A running tile keeps the one it started.
+  const service = run ? cloudRun : cloudChoice;
   const lichessListed = available.includes("Lichess");
   const [showLine, setShowLine] = useState(() =>
     lichessLineTiles(board).has(number),
@@ -270,7 +301,10 @@ export function EngineAnalysis({
     else tiles.add(number);
     setShowLine(!showLine);
   }
-  const extra = run === "Local" && showLine && lichessListed;
+  // Going to another position ends the threat, because the search then follows the game.
+  const [threatAt, setThreatAt] = useState<BoardPlace>();
+  const threat = threatAt !== undefined && sameBoardPlace(threatAt, origin);
+  const extra = run === "Local" && showLine && lichessListed && !threat;
   const provider = cloudRun ?? (extra ? "Lichess" : undefined);
   const cloud = useCloudLookup(provider, game, origin.revision);
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -281,9 +315,17 @@ export function EngineAnalysis({
     requestedLines = count;
     setAskedLines(count);
   }
-  const start = useCallback(() => {
-    setRun(preferred ?? "Starting local");
-  }, [preferred]);
+  const start = useCallback(
+    (engine?: string) => {
+      if (engine !== undefined) {
+        chosenEngines.set(identity, engine);
+        setChosen(engine);
+      }
+      if (engine === undefined) setRun(cloudChoice ?? "Starting local");
+      else setRun(isCloudEngine(engine) ? engine : "Starting local");
+    },
+    [identity, cloudChoice],
+  );
   useLayoutEffect(() => {
     if (search.current) {
       search.current.follow(origin, askedLines);
@@ -317,8 +359,20 @@ export function EngineAnalysis({
       },
       name,
       number,
+      chosenLocal?.path,
+      threat ? origin.revision : undefined,
     );
-  }, [game, origin, askedLines, selected, startBlocked, number, run]);
+  }, [
+    game,
+    origin,
+    askedLines,
+    selected,
+    chosenLocal,
+    startBlocked,
+    number,
+    run,
+    threat,
+  ]);
   useLayoutEffect(
     () => () => {
       search.current?.stop();
@@ -336,9 +390,39 @@ export function EngineAnalysis({
   const running = run !== undefined && run !== "Starting local";
   const shown =
     running || program?.path === selected?.path ? program : selected;
+  const toggleThreat = useCallback(() => {
+    search.current?.stop();
+    search.current = undefined;
+    setThreatAt(threat ? undefined : origin);
+    setRun("Starting local");
+  }, [threat, origin]);
+  const mayShowThreat = run === "Local" && !startBlocked && !inCheck;
+  useLayoutEffect(() => {
+    if (!focused || !mayShowThreat) return;
+    const press = (event: KeyboardEvent) => {
+      const { key, target, ctrlKey, altKey, metaKey, repeat } = event;
+      if (key.toLowerCase() !== "x" || ctrlKey || altKey || metaKey || repeat)
+        return;
+      // The button that started the engine keeps the focus, so X counts there too. A press that
+      // another engine tile has already handled counts here as well.
+      if (
+        event.isComposing ||
+        (target instanceof HTMLElement &&
+          (target.isContentEditable ||
+            target.closest("input, textarea, select"))) ||
+        document.querySelector('dialog[open], [role="menu"], :popover-open')
+      )
+        return;
+      event.preventDefault();
+      toggleThreat();
+    };
+    document.addEventListener("keydown", press);
+    return () => document.removeEventListener("keydown", press);
+  }, [focused, mayShowThreat, toggleThreat]);
   function stop() {
     search.current?.stop();
     search.current = undefined;
+    setThreatAt(undefined);
     setRun(undefined);
     setSnapshot(undefined);
     setNotice(undefined);
@@ -346,24 +430,19 @@ export function EngineAnalysis({
   useLayoutEffect(() => {
     publish?.(identity, {
       running: run !== undefined,
-      current: preferred
-        ? run === preferred
-        : run === "Starting local" ||
-          (running && !service && program?.path === selected?.path),
-      start: preferred || selected || startBlocked ? start : undefined,
+      engine: service ?? (running ? program?.path : selected?.path),
+      start,
     });
     return () => publish?.(identity, undefined);
   }, [
     identity,
-    preferred,
     publish,
     run,
     running,
     service,
     start,
     program?.path,
-    selected,
-    startBlocked,
+    selected?.path,
   ]);
   // A tablebase answer has no search depth to report.
   const storedDepth =
@@ -373,7 +452,14 @@ export function EngineAnalysis({
     service && storedDepth
       ? `Stored · ${storedDepth}`
       : searching &&
-        searchMeasurements(searching.depth, searching.nodes_per_second);
+        !searching.ending &&
+        searchMeasurements({
+          depth: searching.depth,
+          nodes: display.nodes ? searching.nodes : null,
+          nodesPerSecond: display.speed ? searching.nodes_per_second : null,
+          threads: searching.threads,
+        });
+  const memory = searching?.hash && `${searching.hash} MB of memory`;
   const lineLimit = service ? cloudEngines[service].lines : maximumLines;
   const shownLines = service
     ? Math.min(storedLines, lineLimit)
@@ -385,6 +471,42 @@ export function EngineAnalysis({
     message: string;
   }>();
   const lastClick = useRef(0);
+  const [menu, setMenu] = useState<{
+    point: MenuPoint;
+    trigger: HTMLElement;
+    line: MenuLine | undefined;
+  }>();
+  const closeMenu = useCallback(
+    (reason: "dismiss" | "outside") => {
+      setMenu(undefined);
+      if (reason === "dismiss") menu?.trigger.focus({ preventScroll: true });
+    },
+    [menu],
+  );
+  const placement = useMemo(() => menu && { point: menu.point }, [menu]);
+  function openMenu(event: MouseEvent<HTMLElement>, line?: MenuLine) {
+    event.preventDefault();
+    event.stopPropagation();
+    const trigger = event.currentTarget;
+    const { left, bottom } = trigger.getBoundingClientRect();
+    setMenu({
+      trigger,
+      // A click from the keyboard has no position.
+      point: event.clientX
+        ? { x: event.clientX, y: event.clientY }
+        : { x: left, y: bottom },
+      line,
+    });
+  }
+  async function copyToNotation({ row, moves, notation }: MenuLine) {
+    const click = ++lastClick.current;
+    setNotice(undefined);
+    const message = await addVariation(row, moves, draw, number).catch(
+      errorText,
+    );
+    if (message && click === lastClick.current)
+      setNotice({ row, notation, message });
+  }
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(undefined), 3000);
@@ -421,40 +543,78 @@ export function EngineAnalysis({
     </span>
   );
 
+  const showOnBoard = use(ShowOnBoard);
+  const shownRows = [...cloudLines, ...localLines];
+  const listed = shownRows.length > 0;
+  const list = useRef<HTMLOListElement>(null);
+  const pointer = useRef<{ x: number; y: number }>(undefined);
+  const [shownStep, setShownStep] = useState<LineStep>();
+  const leaveLines = useCallback(() => {
+    if (!pointer.current) return;
+    pointer.current = undefined;
+    setShownStep(undefined);
+    showOnBoard?.(undefined);
+  }, [showOnBoard]);
+  // After a move in the game, or without rows, the board waits for the pointer to move again.
+  useLayoutEffect(() => leaveLines, [leaveLines, origin, listed]);
+  function showStep() {
+    if (!pointer.current) return;
+    const { x, y } = pointer.current;
+    const target = document.elementFromPoint(x, y);
+    const rows = [...(list.current?.children ?? [])];
+    const line = shownRows[rows.findIndex((row) => row.contains(target))];
+    const move = target?.closest<HTMLElement>("[data-step]");
+    // Beside the moves of a line, its first move shows.
+    const step = line?.steps[Number(move?.dataset["step"] ?? 0)];
+    setShownStep(step);
+    showOnBoard?.(step);
+  }
+  // The engine can change the lines under a pointer that rests on them.
+  useLayoutEffect(showStep);
+
   function variation(line: AnalysisLine, row: VariationSource) {
     const local = "generation" in row;
+    const open = (event: MouseEvent<HTMLElement>) =>
+      openMenu(event, { row, moves: line.moves, notation: line.notation });
     return (
       <li
         key={`${local}/${line.notation}`}
         aria-label={!local && extra ? "Lichess line" : undefined}
       >
-        <strong>{line.evaluation}</strong>
-        <span>
-          {!local && extra && storedDepth && (
-            <>
-              <small className={stored}>
-                <Cloud aria-hidden="true" /> Lichess · {storedDepth}
-              </small>{" "}
-            </>
-          )}
-          {line.notation}
-        </span>
         <button
           type="button"
-          onClick={async () => {
-            const click = ++lastClick.current;
-            setNotice(undefined);
-            const message = await addVariation(
-              row,
-              line.moves,
-              draw,
-              number,
-            ).catch(errorText);
-            if (message && click === lastClick.current)
-              setNotice({ row, notation: line.notation, message });
-          }}
+          aria-haspopup="menu"
+          onClick={open}
+          onContextMenu={open}
         >
-          Add variation
+          <strong>{line.evaluation}</strong>
+          {display.chances && line.chances && (
+            <small
+              className={stored}
+              title="White's expected score, then White's wins, draws and losses in percent"
+            >
+              {line.chances}
+            </small>
+          )}
+          <span>
+            {line.steps.map((step, index) => (
+              // A move belongs to its place in the line.
+              <Fragment key={`${index}/${step.text}`}>
+                {index > 0 && " "}
+                <span
+                  data-step={index}
+                  data-shown={step === shownStep || undefined}
+                >
+                  {step.text}
+                </span>
+              </Fragment>
+            ))}
+          </span>
+          {!local && extra && storedDepth && (
+            <small className={stored} title={`Lichess · ${storedDepth}`}>
+              <Cloud aria-label="Lichess" /> {cloud.depth}
+            </small>
+          )}
         </button>
         {besideLine &&
           local === localNotice &&
@@ -473,9 +633,10 @@ export function EngineAnalysis({
           <h2>{entries ? "Set up an engine" : "Engine analysis"}</h2>
         </header>
         <div className={setup}>
-          {error && <p role="alert">{error}</p>}
+          {/* The entry of an engine reports its own failed install. */}
+          {error && !inventory.retry && <p role="alert">{error}</p>}
           {entries ? (
-            <EngineSetup busy={busy} />
+            <EngineSetup state={inventory} busy={busy} />
           ) : busy ? (
             "Loading engines…"
           ) : (
@@ -493,19 +654,34 @@ export function EngineAnalysis({
       <section
         className={panel}
         aria-label={service ? cloudEngines[service].name : "Engine analysis"}
+        onContextMenu={openMenu}
+        onPointerMove={({ clientX: x, clientY: y }) => {
+          pointer.current = { x, y };
+          showStep();
+        }}
+        onPointerLeave={leaveLines}
       >
         <header>
+          <IconButton
+            name={running ? "Stop engine" : "Start engine"}
+            icon={running ? Square : Play}
+            {...(service && !running && { title: cloudDisclosure(service) })}
+            disabled={!running && !service && startBlocked}
+            onClick={running ? stop : () => start()}
+          />
           <h2
             title={
               service ? cloudDisclosure(service) : `${label} · ${shown?.path}`
             }
           >
-            {running && (
-              <span className={live} aria-label="Analysing" role="img" />
-            )}
             {label}
           </h2>
-          {measurements && <small>{measurements}</small>}
+          {threat && <mark>Threat</mark>}
+          {measurements && (
+            <small title={memory ? `${measurements} · ${memory}` : undefined}>
+              {measurements}
+            </small>
+          )}
           <div className={lineControls}>
             {!service && lichessListed && (
               <IconButton
@@ -542,20 +718,6 @@ export function EngineAnalysis({
               onClick={() => chooseLines(shownLines + 1)}
             />
           </div>
-          <button
-            type="button"
-            aria-label={running ? "Stop engine" : "Start engine"}
-            title={service && !running ? cloudDisclosure(service) : undefined}
-            disabled={!running && !service && startBlocked}
-            onClick={running ? stop : start}
-          >
-            {running ? (
-              <Square aria-hidden="true" />
-            ) : (
-              <Play aria-hidden="true" />
-            )}
-            {running ? "Stop" : "Start"}
-          </button>
         </header>
         {!besideLine && message}
         {state?.type === "Failed" && <p role="alert">{state.message}</p>}
@@ -566,15 +728,16 @@ export function EngineAnalysis({
               : "Start the engine to analyse this position."}
           </p>
         )}
-        {searching && localLines.length === 0 && <p>Analysing…</p>}
+        {searching && localLines.length === 0 && (
+          <p>{searching.ending ?? "Analysing…"}</p>
+        )}
         {cloudRun && !cloud && <p role="status">Looking up saved analysis…</p>}
         {cloudRun && cloud?.type === "Missing" && (
           <p role="status">No stored evaluation for this position.</p>
         )}
         {cloud?.type === "Refused" && <p role="alert">{cloud.reason}</p>}
-        {(localLines.length > 0 || cloudLines.length > 0) && (
-          <ol>
-            {displayed && localLines.map((line) => variation(line, displayed))}
+        {listed && (
+          <ol ref={list}>
             {provider &&
               cloudLines.map((line) =>
                 variation(line, {
@@ -584,6 +747,7 @@ export function EngineAnalysis({
                   provider,
                 }),
               )}
+            {displayed && localLines.map((line) => variation(line, displayed))}
           </ol>
         )}
       </section>
@@ -591,6 +755,67 @@ export function EngineAnalysis({
   return (
     <>
       {tile}
+      {menu && placement && (
+        <Menu
+          name="Engine tools"
+          placement={placement}
+          onClose={closeMenu}
+          entries={[
+            ...(menu.line && !threat
+              ? [
+                  {
+                    name: "Copy to notation",
+                    disabled: false,
+                    run: () => menu.line && void copyToNotation(menu.line),
+                  },
+                  { separator: "lines" },
+                ]
+              : []),
+            {
+              name: "Increase number of lines",
+              disabled: shownLines >= lineLimit,
+              staysOpen: true,
+              run: () => chooseLines(shownLines + 1),
+            },
+            {
+              name: "Decrease number of lines",
+              disabled: shownLines <= 1,
+              staysOpen: true,
+              run: () => chooseLines(shownLines - 1),
+            },
+            ...(service
+              ? []
+              : [{ separator: "display" }, ...shownParts(display)]),
+            { separator: "engine" },
+            ...(service
+              ? []
+              : [
+                  {
+                    name: "Analyse threat",
+                    shortcut: "X",
+                    checked: threat,
+                    disabled: !mayShowThreat,
+                    run: toggleThreat,
+                  },
+                ]),
+            {
+              name: running ? "Stop engine" : "Start engine",
+              disabled: !running && !service && startBlocked,
+              run: running ? stop : () => start(),
+            },
+            ...(!service && shown
+              ? [
+                  {
+                    name: "Engine settings…",
+                    disabled: busy && reading !== shown.path,
+                    run: () =>
+                      inspect(shown.path, engineLabel(shown, inventory.offers)),
+                  },
+                ]
+              : []),
+          ]}
+        />
+      )}
       {dialog}
     </>
   );
